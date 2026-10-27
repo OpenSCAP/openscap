@@ -54,6 +54,14 @@ function test_crapi_digest {
     return 0
 }
 
+# Hash in libgcrypt's FIPS mode with RLIMIT_MEMLOCK at 0. libgcrypt 1.10
+# and later read LIBGCRYPT_FORCE_FIPS_MODE. A process with CAP_IPC_LOCK is
+# above that limit, and RHEL's libgcrypt runs its self-tests when it loads:
+# in both cases the test passes whatever crapi_init does.
+function test_crapi_digest_fips {
+    ulimit -l 0 && LIBGCRYPT_FORCE_FIPS_MODE=1 test_crapi_digest sha256
+}
+
 function test_crapi_mdigest {
     local TEMPDIR="$(make_temp_dir /tmp tmp)"
 
@@ -99,6 +107,7 @@ if [ -z ${CUSTOM_OSCAP+x} ] ; then
         test_run "test_crapi_digest_sha1" test_crapi_digest sha1
     fi
     test_run "test_crapi_digest_sha256" test_crapi_digest sha256
+    test_run "test_crapi_digest_fips" test_crapi_digest_fips
     if [[ "$OPENSCAP_ENABLE_MD5" == "ON"  && "$OPENSCAP_ENABLE_SHA1" == "ON" ]] ; then
         test_run "test_crapi_mdigest" test_crapi_mdigest
     fi
