@@ -9,6 +9,16 @@ function openRuleDetailsDialog(rule_result_id)
 
     var clone = $("#rule-detail-" + rule_result_id).clone();
     clone.attr("id", "");
+    /* Give this instance's cloned panel title a fresh id and use it as the dialog name,
+    so the dialog exposes the title of the currently opened rule (never a fixed or
+    another rule's title) without duplicating an id that already exists in the page. */
+    var title_id = "detail-modal-title-" + (openRuleDetailsDialog.titleSequence = (openRuleDetailsDialog.titleSequence || 0) + 1);
+    var title = clone.children(".panel-heading").children(".panel-title");
+    if (title.length > 0)
+    {
+        title.attr("id", title_id);
+        modal.attr("aria-labelledby", title_id);
+    }
     clone.children(".panel-heading").append(closebutton);
     closebutton.css( { "float" : "right" } );
     closebutton.css( { "margin-top" : "-=23px" } );
