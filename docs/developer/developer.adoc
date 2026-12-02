@@ -79,9 +79,20 @@ libxml-xpath-perl libperl-dev libbz2-dev librpm-dev g++ libyaml-dev \
 libxmlsec1-dev libxmlsec1-dev
 ----
 
+On SLES and openSUSE the command to install the build dependencies is:
+
+----
+sudo zypper install \
+cmake dbus-1-devel libacl-devel libblkid-devel libcap-devel libcurl-devel \
+libgcrypt-devel libselinux-devel libxml2-devel libxslt-devel libattr-devel make openldap2-devel \
+pcre2-devel perl-XML-Parser perl-XML-XPath python3-devel python3-dbusmock rpm-devel swig \
+libbz2-devel gcc-c++ libyaml-devel xmlsec1-devel xmlsec1-openssl-devel \
+dbus-1-glib-devel glib2-devel
+----
+
 Since version 1.4.0 OpenSCAP uses PCRE2 library to handle regular
 expressions. Dependencies: Debian/Ubuntu — pcre2-dev,
-Fedora/RHEL — pcre2-devel.
+Fedora/RHEL/openSUSE — pcre2-devel.
 
 When you have all the build dependencies installed you can build the library.
 --
