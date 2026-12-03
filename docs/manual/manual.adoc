@@ -107,6 +107,12 @@ To install OpenSCAP on older versions of Debian or Ubuntu use the following comm
 # apt install libopenscap8
 ----
 
+To install OpenSCAP on SLES and openSUSE use the following command:
+
+----
+# zypper install openscap-utils
+----
+
 After the installation is completed you can start using the `oscap` command line
 tool.
 
@@ -130,6 +136,12 @@ CentOS 8 and newer or on Fedora use the following command:
 
 ----
 # dnf install scap-security-guide
+----
+
+To install `scap-security-guide` on SLES and openSUSE use the following command:
+
+----
+# zypper install scap-security-guide
 ----
 
 The SCAP content will be installed in the `/usr/share/xml/scap/ssg/content/`
@@ -1823,6 +1835,12 @@ To install these tools install the `openscap-utils` package.
 
 ----
 # dnf install openscap-utils
+----
+
+On SLES and openSUSE use the following command:
+
+----
+# zypper install openscap-utils
 ----
 
 === Scanning remote machines
