@@ -4,6 +4,12 @@
 
 set -e -o pipefail
 
+# Headless environments may not have a session bus to run the mock on.
+if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+    require "dbus-run-session" || exit 255
+    exec dbus-run-session -- bash "$0" "$@"
+fi
+
 function test_probes_fwupdsecattr {
 
     probecheck "fwupdsecattr" || return 255
