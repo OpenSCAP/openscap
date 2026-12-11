@@ -58,6 +58,8 @@ struct SEAP_CTX {
         uint16_t recv_timeout;
         uint16_t send_timeout;
 	oval_subtype_t subtype;
+	int offline_root_fd;
+	int offline_root_error;
 };
 typedef struct SEAP_CTX SEAP_CTX_t;
 

@@ -47,6 +47,7 @@
 #include "oval_sexp.h"
 #include "probe-table.h"
 #include "_oval_probe_handler.h"
+#include "probes/offline-root.h"
 
 #define __ERRBUF_SIZE 128
 
@@ -89,6 +90,18 @@ static oval_pdtbl_t *oval_pdtbl_new(void)
 	p_tbl->memb = NULL;
 	p_tbl->count = 0;
 	p_tbl->ctx = SEAP_CTX_new();
+#ifdef __linux__
+	const char *prefix = getenv("OSCAP_PROBE_ROOT");
+	if (prefix != NULL && *prefix != '\0') {
+		p_tbl->ctx->offline_root_fd = open(prefix, O_PATH | O_DIRECTORY | O_CLOEXEC);
+		int fd = p_tbl->ctx->offline_root_fd;
+		int check = fd < 0 ? -1 : offline_root_openat(fd, ".", O_PATH | O_DIRECTORY);
+		if (check < 0)
+			p_tbl->ctx->offline_root_error = errno;
+		else
+			close(check);
+	}
+#endif
 
 	return (p_tbl);
 }
@@ -104,6 +117,10 @@ static void oval_pdtbl_free(oval_pdtbl_t *tbl)
         }
 
         free(tbl->memb);
+#ifdef __linux__
+	if (tbl->ctx->offline_root_fd >= 0)
+		close(tbl->ctx->offline_root_fd);
+#endif
         SEAP_CTX_free(tbl->ctx);
         free(tbl);
 
@@ -595,6 +612,14 @@ static int oval_probe_sys_eval(SEAP_CTX_t *ctx, oval_pd_t *pd, struct oval_sysch
 	struct oval_sysint *ife;
 	SEXP_t *s_obj, *s_sinf, *ent, *r0, *r1;
 	int ret;
+
+#ifdef __linux__
+	if (ctx->offline_root_error != 0) {
+		oscap_seterr(OSCAP_EFAMILY_OVAL, "Cannot confine offline scan with openat2: %s",
+			     strerror(ctx->offline_root_error));
+		return -1;
+	}
+#endif
 
 	/*
 	 * Prepare a dummy object. We can't simply send an empty object

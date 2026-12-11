@@ -51,6 +51,7 @@ extern int chroot(const char *);
 #include "worker.h"
 #include "probe-table.h"
 #include "probe.h"
+#include "offline-root.h"
 
 extern bool  OSCAP_GSYM(varref_handling);
 extern void *OSCAP_GSYM(probe_arg);
@@ -1008,10 +1009,22 @@ static void _add_blocked_paths(struct oscap_list *bpaths)
 #endif
 }
 
+static int run_probe_main(probe_t *probe, probe_main_function_t main, probe_ctx *ctx)
+{
+#ifdef __linux__
+	int previous_root = offline_root_fd;
+	if (ctx->offline_mode == PROBE_OFFLINE_OWN)
+		offline_root_fd = probe->offline_root_fd;
+#endif
+	int ret = main(ctx, probe->probe_arg);
+#ifdef __linux__
+	offline_root_fd = previous_root;
+#endif
+	return ret;
+}
+
 /**
- * Worker thread function. This functions handles the evalution of objects and sets.
- * @param msg_in SEAP message with the request which contains the object to be evaluated
- * @param ret pointer to the return code storage
+ * Evaluate an object or set from the incoming SEAP message.
  */
 SEXP_t *probe_worker(probe_t *probe, SEAP_msg_t *msg_in, int *ret)
 {
@@ -1037,6 +1050,19 @@ SEXP_t *probe_worker(probe_t *probe, SEAP_msg_t *msg_in, int *ret)
 			return probe_cobj_new(SYSCHAR_FLAG_NOT_APPLICABLE, NULL, NULL, NULL);
 
 		} else if (probe->supported_offline_mode & PROBE_OFFLINE_OWN) {
+#ifdef __linux__
+			if (probe->offline_root_error != 0) {
+				SEXP_t *msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR,
+					"Cannot confine offline scan to '%s': %s", rootdir,
+					strerror(probe->offline_root_error));
+				SEXP_t *messages = SEXP_list_new(msg, NULL);
+				SEXP_t *result = probe_cobj_new(SYSCHAR_FLAG_ERROR, messages, NULL, NULL);
+				SEXP_free(messages);
+				SEXP_free(msg);
+				*ret = 0;
+				return result;
+			}
+#endif
 			dI("Switching probe to PROBE_OFFLINE_OWN mode.");
 			probe->offline_mode = true;
 			probe->selected_offline_mode = PROBE_OFFLINE_OWN;
@@ -1158,7 +1184,7 @@ SEXP_t *probe_worker(probe_t *probe, SEAP_msg_t *msg_in, int *ret)
 
 
 			dI("I will run %s_probe_main:", subtype_str);
-			*ret = probe_main_function(&pctx, probe->probe_arg);
+			*ret = run_probe_main(probe, probe_main_function, &pctx);
 
 			pthread_setcanceltype(PTHREAD_CANCEL_DEFERRED, &__unused_oldstate);
 
@@ -1202,7 +1228,7 @@ SEXP_t *probe_worker(probe_t *probe, SEAP_msg_t *msg_in, int *ret)
                                  * Run the main function of the probe implementation
                                  */
 			dI("I will run %s_probe_main:", subtype_str);
-			*ret = probe_main_function(&pctx, probe->probe_arg);
+			*ret = run_probe_main(probe, probe_main_function, &pctx);
 
                                 /*
                                  * Synchronize

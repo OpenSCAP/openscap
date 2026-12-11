@@ -35,7 +35,7 @@
 #include "oval_definitions.h"
 
 
-int sch_queue_connect(SEAP_desc_t *desc)
+int sch_queue_connect(SEAP_desc_t *desc, int offline_root_fd, int offline_root_error)
 {
 	sch_queuedata_t *data = malloc(sizeof(sch_queuedata_t));
 
@@ -54,6 +54,8 @@ int sch_queue_connect(SEAP_desc_t *desc)
 	struct probe_common_main_argument *arg = malloc(sizeof(struct probe_common_main_argument));
 	arg->subtype = desc->subtype;
 	arg->queuedata = data;
+	arg->offline_root_fd = offline_root_fd;
+	arg->offline_root_error = offline_root_error;
 	desc->arg = arg;
 
 	pthread_attr_t attr;
