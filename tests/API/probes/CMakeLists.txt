@@ -40,6 +40,7 @@ target_include_directories(oval_fts_list PUBLIC
 )
 target_link_libraries(oval_fts_list openscap)
 add_oscap_test("fts.sh" LABELS api probes)
+add_oscap_test("fts_offline.sh" LABELS api probes linux)
 
 add_oscap_test_executable(test_memusage
 	"test_memusage.c"

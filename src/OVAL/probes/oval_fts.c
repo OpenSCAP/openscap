@@ -62,10 +62,31 @@ _Thread_local int offline_root_fd = -1;
 
 struct oval_fts_tree {
 	FTS *native;
+#ifdef __linux__
+	int root_fd;
+	int options;
+	int instruction;
+	SEXP_t *result;
+	char *start_path;
+	FTSENT *entry;
+	struct stat stat;
+	struct offline_directory {
+		struct offline_directory *parent;
+		DIR *stream;
+		char *path;
+		struct stat stat;
+		short level;
+	} *directory;
+	dev_t start_device;
+#endif
 };
 
 int oval_fts_open_file(const OVAL_FTS *ofts, const char *path, int flags)
 {
+#ifdef __linux__
+	if (ofts->root_fd >= 0)
+		return offline_root_openat(ofts->root_fd, path, flags);
+#endif
 	if (ofts->prefix == NULL)
 		return open(path, flags);
 	char *prefixed = oscap_path_join(ofts->prefix, path);
@@ -74,11 +95,218 @@ int oval_fts_open_file(const OVAL_FTS *ofts, const char *path, int flags)
 	return fd;
 }
 
-static struct oval_fts_tree *oval_tree_open(char *path, int options)
+#ifdef __linux__
+static void offline_traversal_error(SEXP_t *result, const char *path, int error)
+{
+	if (result == NULL || probe_cobj_get_flag(result) == SYSCHAR_FLAG_ERROR)
+		return;
+	SEXP_t *msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR,
+		"Cannot traverse offline path '%s': %s", path, strerror(error));
+	probe_cobj_add_msg(result, msg);
+	SEXP_free(msg);
+	probe_cobj_set_flag(result, SYSCHAR_FLAG_ERROR);
+}
+
+static bool offline_path_missing(int error)
+{
+	return error == ENOENT || error == ENOTDIR || error == ELOOP;
+}
+
+/* The offline walker implements the subset of FTS used below. It never
+ * gives an image pathname to native FTS or reopens a resolved host path. */
+static void offline_pop_directory(struct oval_fts_tree *tree)
+{
+	struct offline_directory *dir = tree->directory;
+	tree->directory = dir->parent;
+	closedir(dir->stream);
+	free(dir->path);
+	free(dir);
+}
+
+static void offline_classify_entry(struct oval_fts_tree *tree, bool follow)
+{
+	FTSENT *entry = tree->entry;
+	int fd = offline_root_openat(tree->root_fd, entry->fts_path,
+				    O_PATH | (follow ? 0 : O_NOFOLLOW));
+	if (fd < 0 || fstat(fd, &tree->stat) < 0) {
+		int error = errno;
+		if (fd >= 0)
+			close(fd);
+		entry->fts_errno = error;
+		if (fd < 0 && follow && offline_path_missing(error)) {
+			entry->fts_info = FTS_SLNONE;
+		} else {
+			entry->fts_info = FTS_NS;
+			offline_traversal_error(tree->result, entry->fts_path, error);
+		}
+		return;
+	}
+	close(fd);
+	entry->fts_errno = 0;
+	if (S_ISDIR(tree->stat.st_mode)) {
+		entry->fts_info = FTS_D;
+		for (struct offline_directory *dir = tree->directory; dir; dir = dir->parent) {
+			if (dir->stat.st_dev == tree->stat.st_dev && dir->stat.st_ino == tree->stat.st_ino) {
+				entry->fts_info = FTS_DC;
+				break;
+			}
+		}
+	} else if (S_ISLNK(tree->stat.st_mode)) {
+		entry->fts_info = FTS_SL;
+	} else {
+		entry->fts_info = S_ISREG(tree->stat.st_mode) ? FTS_F : FTS_DEFAULT;
+	}
+}
+
+static FTSENT *offline_make_entry(struct oval_fts_tree *tree, char *path, short level)
+{
+	size_t pathlen = strlen(path);
+	/* Linux will not resolve paths of PATH_MAX bytes or longer. */
+	if (pathlen >= PATH_MAX) {
+		offline_traversal_error(tree->result, path, ENAMETOOLONG);
+		free(path);
+		return NULL;
+	}
+	const char *name = strrchr(path, '/');
+	name = name && name[1] ? name + 1 : path;
+	size_t namelen = strlen(name);
+	FTSENT *entry = calloc(1, sizeof(*entry) + namelen + 1);
+	if (entry == NULL) {
+		offline_traversal_error(tree->result, path, ENOMEM);
+		free(path);
+		return NULL;
+	}
+	entry->fts_path = path;
+	entry->fts_pathlen = pathlen;
+	entry->fts_namelen = namelen;
+	entry->fts_level = level;
+	entry->fts_statp = &tree->stat;
+	memcpy(entry->fts_name, name, namelen + 1);
+	tree->entry = entry;
+	memset(&tree->stat, 0, sizeof(tree->stat));
+	offline_classify_entry(tree, false);
+	if (level == 0) {
+		if (entry->fts_info == FTS_SL && (tree->options & FTS_COMFOLLOW))
+			offline_classify_entry(tree, true);
+		tree->start_device = tree->stat.st_dev;
+	}
+	return entry;
+}
+
+static void offline_descend(struct oval_fts_tree *tree)
+{
+	FTSENT *entry = tree->entry;
+	int fd = offline_root_openat(tree->root_fd, entry->fts_path, O_RDONLY | O_DIRECTORY);
+	if (fd < 0) {
+		offline_traversal_error(tree->result, entry->fts_path, errno);
+		return;
+	}
+	struct stat st;
+	if (fstat(fd, &st) < 0) {
+		offline_traversal_error(tree->result, entry->fts_path, errno);
+		close(fd);
+		return;
+	}
+	if (st.st_dev != tree->stat.st_dev || st.st_ino != tree->stat.st_ino) {
+		offline_traversal_error(tree->result, entry->fts_path, ESTALE);
+		close(fd);
+		return;
+	}
+	DIR *stream = fdopendir(fd);
+	if (stream == NULL) {
+		offline_traversal_error(tree->result, entry->fts_path, errno);
+		close(fd);
+		return;
+	}
+	struct offline_directory *dir = malloc(sizeof(*dir));
+	if (dir == NULL) {
+		offline_traversal_error(tree->result, entry->fts_path, ENOMEM);
+		closedir(stream);
+		return;
+	}
+	*dir = (struct offline_directory) {
+		.parent = tree->directory, .stream = stream, .path = entry->fts_path,
+		.stat = st, .level = entry->fts_level,
+	};
+	entry->fts_path = NULL;
+	tree->directory = dir;
+}
+
+static FTSENT *offline_tree_read(struct oval_fts_tree *tree)
+{
+	FTSENT *entry = tree->entry;
+	int instruction = tree->instruction;
+	tree->instruction = 0;
+	if (entry != NULL) {
+		if (instruction == FTS_FOLLOW) {
+			offline_classify_entry(tree, true);
+			if (entry->fts_info != FTS_NS)
+				return entry;
+		}
+		if (instruction == FTS_AGAIN)
+			return entry;
+		if (entry->fts_info == FTS_D && instruction != FTS_SKIP
+		    && (!(tree->options & FTS_XDEV) || tree->stat.st_dev == tree->start_device))
+			offline_descend(tree);
+		free(entry->fts_path);
+		free(entry);
+		tree->entry = NULL;
+	}
+	if (tree->start_path != NULL) {
+		char *path = tree->start_path;
+		tree->start_path = NULL;
+		entry = offline_make_entry(tree, path, 0);
+		return entry != NULL && entry->fts_info != FTS_NS ? entry : NULL;
+	}
+	while (tree->directory != NULL) {
+		struct offline_directory *dir = tree->directory;
+		errno = 0;
+		struct dirent *child = readdir(dir->stream);
+		if (child == NULL) {
+			if (errno != 0)
+				offline_traversal_error(tree->result, dir->path, errno);
+			offline_pop_directory(tree);
+			continue;
+		}
+		if (strcmp(child->d_name, ".") == 0 || strcmp(child->d_name, "..") == 0)
+			continue;
+		char *path = oscap_path_join(dir->path, child->d_name);
+		if (path != NULL && (entry = offline_make_entry(tree, path, dir->level + 1)) != NULL
+		    && entry->fts_info != FTS_NS)
+			return entry;
+		if (tree->entry != NULL) {
+			free(tree->entry->fts_path);
+			free(tree->entry);
+			tree->entry = NULL;
+		}
+	}
+	return NULL;
+}
+#endif
+
+static struct oval_fts_tree *oval_tree_open(OVAL_FTS *ofts, char *path, int options)
 {
 	struct oval_fts_tree *tree = calloc(1, sizeof(*tree));
-	if (tree == NULL)
+	if (tree == NULL) {
+#ifdef __linux__
+		if (ofts->root_fd >= 0)
+			offline_traversal_error(ofts->result, path, ENOMEM);
+#endif
 		return NULL;
+	}
+#ifdef __linux__
+	if (ofts->root_fd >= 0) {
+		tree->root_fd = ofts->root_fd;
+		tree->options = options;
+		tree->result = ofts->result;
+		tree->start_path = strdup(path);
+		if (tree->start_path != NULL)
+			return tree;
+		offline_traversal_error(ofts->result, path, ENOMEM);
+		free(tree);
+		return NULL;
+	}
+#endif
 	char * const paths[] = { path, NULL };
 	tree->native = fts_open(paths, options, NULL);
 	if (tree->native == NULL) {
@@ -90,6 +318,10 @@ static struct oval_fts_tree *oval_tree_open(char *path, int options)
 
 static FTSENT *oval_tree_read(struct oval_fts_tree *tree)
 {
+#ifdef __linux__
+	if (tree->native == NULL)
+		return offline_tree_read(tree);
+#endif
 	return fts_read(tree->native);
 }
 
@@ -97,12 +329,30 @@ static void oval_tree_set(struct oval_fts_tree *tree, FTSENT *entry, int instruc
 {
 	if (tree == NULL)
 		return;
+#ifdef __linux__
+	if (tree->native == NULL) {
+		if (entry != tree->entry)
+			return;
+		tree->instruction = instruction;
+		return;
+	}
+#endif
 	fts_set(tree->native, entry, instruction);
 }
 
 static void oval_tree_close(struct oval_fts_tree *tree)
 {
-	fts_close(tree->native);
+	if (tree->native != NULL)
+		fts_close(tree->native);
+#ifdef __linux__
+	while (tree->directory != NULL)
+		offline_pop_directory(tree);
+	free(tree->start_path);
+	if (tree->entry != NULL) {
+		free(tree->entry->fts_path);
+		free(tree->entry);
+	}
+#endif
 	free(tree);
 }
 
@@ -124,6 +374,10 @@ static void OVAL_FTS_free(OVAL_FTS *ofts)
 		oval_tree_close(ofts->ofts_match_path_fts);
 	if (ofts->ofts_recurse_path_fts != NULL)
 		oval_tree_close(ofts->ofts_recurse_path_fts);
+#ifdef __linux__
+	if (ofts->root_fd >= 0)
+		close(ofts->root_fd);
+#endif
 
 	free(ofts);
 	return;
@@ -738,6 +992,38 @@ OVAL_FTS *oval_fts_open_prefixed(const char *prefix, SEXP_t *path, SEXP_t *filen
 		paths[0] = strdup("/");
 	}
 
+	ofts = OVAL_FTS_new();
+	ofts->result = result;
+#ifdef __linux__
+	if (prefix != NULL && *prefix != '\0') {
+		ofts->root_fd = offline_root_acquire(prefix);
+		int check = ofts->root_fd < 0 ? -1 :
+			offline_root_openat(ofts->root_fd, ".", O_PATH | O_DIRECTORY);
+		if (check < 0) {
+			SEXP_t *msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR,
+				"Cannot confine offline scan to '%s': %s", prefix, strerror(errno));
+			probe_cobj_add_msg(result, msg);
+			SEXP_free(msg);
+			probe_cobj_set_flag(result, SYSCHAR_FLAG_ERROR);
+			free((void *) paths[0]);
+			oscap_pcre_free(regex);
+			OVAL_FTS_free(ofts);
+			return NULL;
+		}
+		close(check);
+		int start = offline_root_openat(ofts->root_fd, paths[0], O_PATH | O_NOFOLLOW);
+		if (start < 0) {
+			if (!offline_path_missing(errno))
+				offline_traversal_error(result, paths[0], errno);
+			free((void *) paths[0]);
+			oscap_pcre_free(regex);
+			OVAL_FTS_free(ofts);
+			return NULL;
+		}
+		close(start);
+		prefix = NULL; /* Offline traversal paths are already image-relative. */
+	}
+#endif
 	if (prefix != NULL) {
 		char *path_with_prefix = oscap_path_join(prefix, paths[0]);
 		free((void *) paths[0]);
@@ -746,22 +1032,22 @@ OVAL_FTS *oval_fts_open_prefixed(const char *prefix, SEXP_t *path, SEXP_t *filen
 	dI("Opening file '%s'.", paths[0]);
 	/* Fail if the provided path doensn't actually exist. Symlinks
 	   without targets are accepted. */
-	if (lstat(paths[0], &st) == -1) {
+	if (ofts->root_fd < 0 && lstat(paths[0], &st) == -1) {
 		if (errno) {
 			dD("lstat() failed: errno: %d, '%s'.",
 			   errno, strerror(errno));
 		}
 		free((void *) paths[0]);
 		oscap_pcre_free(regex);
+		OVAL_FTS_free(ofts);
 		return NULL;
 	}
 
-	ofts = OVAL_FTS_new();
 	ofts->prefix = prefix;
 
 	/* reset errno as fts_open() doesn't do it itself. */
 	errno = 0;
-	ofts->ofts_match_path_fts = oval_tree_open((char *) paths[0], mtc_fts_options);
+	ofts->ofts_match_path_fts = oval_tree_open(ofts, (char *) paths[0], mtc_fts_options);
 	free((void *) paths[0]);
 	/* fts_open() doesn't return NULL for all errors (e.g. nonexistent paths),
 	   so check errno to detect it. Far from being perfect. */
@@ -885,14 +1171,14 @@ static FTSENT *oval_fts_read_match_path(OVAL_FTS *ofts)
 		}
 		if (_oval_fts_is_local(ofts, fts_ent)) {
 			dI("Don't recurse into non-local filesystems, skipping '%s'.", fts_ent->fts_path);
-			oval_tree_set(ofts->ofts_recurse_path_fts, fts_ent, FTS_SKIP);
+			oval_tree_set(ofts->ofts_match_path_fts, fts_ent, FTS_SKIP);
 			continue;
 		}
 		/* don't recurse beyond the initial filesystem */
 		if (ofts->filesystem == OVAL_RECURSE_FS_DEFINED
 		    && (fts_ent->fts_info == FTS_D || fts_ent->fts_info == FTS_SL)
 		    && ofts->ofts_recurse_path_devid != fts_ent->fts_statp->st_dev) {
-			oval_tree_set(ofts->ofts_recurse_path_fts, fts_ent, FTS_SKIP);
+			oval_tree_set(ofts->ofts_match_path_fts, fts_ent, FTS_SKIP);
 			continue;
 		}
 
@@ -992,7 +1278,7 @@ static FTSENT *oval_fts_read_recurse_path(OVAL_FTS *ofts)
 #endif
 			/* reset errno as fts_open() doesn't do it itself. */
 			errno = 0;
-			ofts->ofts_recurse_path_fts = oval_tree_open(paths[0],
+			ofts->ofts_recurse_path_fts = oval_tree_open(ofts, paths[0],
 				ofts->ofts_recurse_path_fts_opts);
 			/* fts_open() doesn't return NULL for all errors
 			   (e.g. nonexistent paths), so check errno to detect it.
@@ -1132,7 +1418,7 @@ static FTSENT *oval_fts_read_recurse_path(OVAL_FTS *ofts)
 				/* fts_open() doesn't return NULL for all errors
 				   (e.g. nonexistent paths), so check errno to
 				   detect it. Far from being perfect. */
-				ofts->ofts_recurse_path_fts = oval_tree_open(paths[0],
+				ofts->ofts_recurse_path_fts = oval_tree_open(ofts, paths[0],
 					ofts->ofts_recurse_path_fts_opts);
 				if (ofts->ofts_recurse_path_fts == NULL || errno != 0) {
 					dE("fts_open() failed, errno: %d \"%s\".",
