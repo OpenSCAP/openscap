@@ -71,6 +71,8 @@
 #include <limits.h>
 #include <dirent.h>
 #include "oval_fts.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "common/debug_priv.h"
 
 #define PROC_SYS_DIR "/proc/sys"
@@ -169,14 +171,14 @@ int sysctl_probe_main(probe_ctx *ctx, void *probe_arg)
                 size_t  miblen, mibstart;
                 struct stat file_stat;
 
-                if (prefix != NULL) {
-                        snprintf(mibpath, sizeof mibpath, "%s/%s/%s", prefix, ofts_ent->path, ofts_ent->file);
-                } else {
-                        snprintf(mibpath, sizeof mibpath, "%s/%s", ofts_ent->path, ofts_ent->file);
-                }
+                snprintf(mibpath, sizeof mibpath, "%s/%s", ofts_ent->path, ofts_ent->file);
 
                 /* Skip write-only files, eg. /proc/sys/net/ipv4/route/flush */
-                if (stat(mibpath, &file_stat) == -1) {
+                int stat_fd = oval_fts_open_file(ofts, mibpath, O_PATH);
+                int stat_result = stat_fd < 0 ? -1 : fstat(stat_fd, &file_stat);
+                if (stat_fd >= 0)
+                        close(stat_fd);
+                if (stat_result == -1) {
                         dE("Stat failed on %s: %u, %s", mibpath, errno, strerror(errno));
                         oval_ftsent_free(ofts_ent);
                         continue;
@@ -189,7 +191,6 @@ int sysctl_probe_main(probe_ctx *ctx, void *probe_arg)
                 }
 
                 mibstart = 0;
-                mibstart += prefix != NULL ? strlen(prefix)+1 : 0;
                 mibstart += strlen(PROC_SYS_DIR)+1;
                 mib    = strdup(mibpath + mibstart);
                 miblen = strlen(mib);
@@ -217,7 +218,10 @@ int sysctl_probe_main(probe_ctx *ctx, void *probe_arg)
                         /*
                          * read sysctl value
                          */
-                        fp = fopen(mibpath, "r");
+                        int fd = oval_fts_open_file(ofts, mibpath, O_RDONLY | O_NONBLOCK);
+                        fp = fd < 0 ? NULL : fdopen(fd, "r");
+                        if (fp == NULL && fd >= 0)
+                                close(fd);
 
                         if (fp == NULL) {
                                 dE("Can't read sysctl value from \"%s\": %u, %s",

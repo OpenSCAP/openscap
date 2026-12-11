@@ -55,6 +55,8 @@
 #include <probe/option.h>
 #include "probe/entcmp.h"
 #include "oval_fts.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "common/debug_priv.h"
 #include "fileextendedattribute_probe.h"
 
@@ -77,7 +79,7 @@ struct cbargs {
 };
 
 #if defined(OS_FREEBSD)
-static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
+static int file_cb(const OVAL_FTS *ofts, const char *prefix, const char *p, const char *f, void *ptr, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
 {
 	char path_buffer[PATH_MAX];
 	SEXP_t *item;
@@ -209,7 +211,7 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 }
 
 #else
-static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
+static int file_cb(const OVAL_FTS *ofts, const char *prefix, const char *p, const char *f, void *ptr, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
 {
 	char path_buffer[PATH_MAX];
 	SEXP_t *item, xattr_name;
@@ -239,7 +241,37 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 		return 0;
 	}
 
-	char *st_path_with_prefix = oscap_path_join(prefix, st_path);
+	char *st_path_with_prefix = NULL;
+	int parent_fd = -1;
+#ifdef __linux__
+	if (ofts->root_fd >= 0) {
+		/* l*xattr must see the link itself. Resolve its parent within the
+		 * image and give l*xattr just one final, non-followed component. */
+		char *parent = strdup(st_path);
+		if (parent == NULL)
+			goto exit;
+		size_t len = strlen(parent);
+		while (len > 1 && parent[len - 1] == '/')
+			parent[--len] = '\0';
+		char *slash = strrchr(parent, '/');
+		const char *name = slash ? slash + 1 : parent;
+		if (*name == '\0' || strcmp(name, "..") == 0) {
+			parent_fd = oval_fts_open_file(ofts, parent, O_PATH | O_DIRECTORY);
+			name = ".";
+		} else if (slash != NULL) {
+			*slash = '\0';
+			parent_fd = oval_fts_open_file(ofts, *parent ? parent : "/", O_PATH | O_DIRECTORY);
+		} else {
+			parent_fd = oval_fts_open_file(ofts, "/", O_PATH | O_DIRECTORY);
+		}
+		if (parent_fd >= 0 && asprintf(&st_path_with_prefix, "/proc/self/fd/%d/%s", parent_fd, name) < 0)
+			st_path_with_prefix = NULL;
+		free(parent);
+		if (st_path_with_prefix == NULL)
+			goto exit;
+	} else
+#endif
+	st_path_with_prefix = oscap_path_join(prefix, st_path);
 	do {
 		/* estimate the size of the buffer */
 		xattr_count = llistxattr(st_path_with_prefix, NULL, 0);
@@ -270,9 +302,7 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 
 	if (xattr_count < 0) {
 		dD("FAIL: llistxattr(%s, %p, %zu): errno=%u, %s", st_path_with_prefix, xattr_buf, xattr_buflen, errno, strerror(errno));
-		free(st_path_with_prefix);
-		free(xattr_buf);
-		return 0;
+		goto exit;
 	}
 
 	/* update lastpath if needed */
@@ -353,6 +383,8 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 	} while (xattr_buf + i < xattr_buf + xattr_buflen - 1);
 
 exit:
+	if (parent_fd >= 0)
+		close(parent_fd);
 	free(xattr_buf);
 	free(st_path_with_prefix);
 	return 0;
@@ -449,7 +481,7 @@ int fileextendedattribute_probe_main(probe_ctx *ctx, void *mutex)
 
 	if ((ofts = oval_fts_open_prefixed(prefix, path, filename, filepath, behaviors, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			file_cb(prefix, ofts_ent->path, ofts_ent->file, &cbargs, &gr_lastpath, ctx->blocked_paths);
+			file_cb(ofts, prefix, ofts_ent->path, ofts_ent->file, &cbargs, &gr_lastpath, ctx->blocked_paths);
 			oval_ftsent_free(ofts_ent);
 		}
 		oval_fts_close(ofts);
