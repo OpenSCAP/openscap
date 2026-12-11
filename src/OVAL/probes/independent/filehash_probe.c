@@ -75,7 +75,7 @@ static int mem2hex (uint8_t *mem, size_t mlen, char *str, size_t slen)
         return (0);
 }
 
-static int filehash_cb (const char *prefix, const char *p, const char *f, probe_ctx *ctx, oval_schema_version_t over)
+static int filehash_cb (const OVAL_FTS *ofts, const char *p, const char *f, probe_ctx *ctx, oval_schema_version_t over)
 {
         SEXP_t *itm;
         char   pbuf[PATH_MAX+1];
@@ -117,13 +117,7 @@ static int filehash_cb (const char *prefix, const char *p, const char *f, probe_
          * target is a FIFO (named pipe) with no writer, or another special file
          * whose open can block. For regular files O_NONBLOCK has no effect.
          */
-	if (prefix == NULL) {
-		fd = open(pbuf, O_RDONLY | O_NONBLOCK);
-	} else {
-		char *path_with_prefix = oscap_path_join(prefix, pbuf);
-		fd = open(path_with_prefix, O_RDONLY | O_NONBLOCK);
-		free(path_with_prefix);
-	}
+	fd = oval_fts_open_file(ofts, pbuf, O_RDONLY | O_NONBLOCK);
 
         if (fd < 0) {
 		char errbuf[__ERRBUF_SIZE] = {0};
@@ -312,7 +306,7 @@ int filehash_probe_main(probe_ctx *ctx, void *arg)
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
 	if ((ofts = oval_fts_open_prefixed(prefix, path, filename, filepath, behaviors, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			filehash_cb(prefix, ofts_ent->path, ofts_ent->file, ctx, over);
+			filehash_cb(ofts, ofts_ent->path, ofts_ent->file, ctx, over);
 			oval_ftsent_free(ofts_ent);
 		}
 

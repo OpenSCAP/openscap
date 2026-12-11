@@ -71,6 +71,8 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include <oval_fts.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <common/debug_priv.h>
 #include "xmlfilecontent_probe.h"
 
@@ -142,7 +144,7 @@ static xmlDocPtr strip_ns(xmlDocPtr doc)
 	return result;
 }
 
-static int process_file(const char *prefix, const char *path, const char *filename, struct pfdata *pfd, struct oscap_list *blocked_paths)
+static int process_file(const OVAL_FTS *ofts, const char *prefix, const char *path, const char *filename, struct pfdata *pfd, struct oscap_list *blocked_paths)
 {
 	int ret = 0, path_len, filename_len;
 	char *whole_path = NULL;
@@ -174,6 +176,26 @@ static int process_file(const char *prefix, const char *path, const char *filena
 		goto cleanup;
 	}
 
+#ifdef __linux__
+	if (ofts->root_fd >= 0) {
+		int fd = oval_fts_open_file(ofts, whole_path, O_RDONLY | O_NONBLOCK);
+		if (fd >= 0) {
+			struct stat st;
+			if (probe_fd_path_is_blocked(fd, prefix, blocked_paths)) {
+				close(fd);
+				goto cleanup;
+			}
+			if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+				int options = XML_PARSE_NONET;
+#if LIBXML_VERSION >= 21300
+				options |= XML_PARSE_NO_XXE;
+#endif
+				doc = xmlReadFd(fd, NULL, NULL, options);
+			}
+			close(fd);
+		}
+	} else
+#endif
 	if (prefix == NULL) {
 		doc = xmlParseFile(whole_path);
 	} else {
@@ -396,7 +418,7 @@ int xmlfilecontent_probe_main(probe_ctx *ctx, void *arg)
 
 	if ((ofts = oval_fts_open_prefixed(prefix, path_ent, filename_ent, filepath_ent, behaviors_ent, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			process_file(prefix, ofts_ent->path, ofts_ent->file, &pfd, ctx->blocked_paths);
+			process_file(ofts, prefix, ofts_ent->path, ofts_ent->file, &pfd, ctx->blocked_paths);
 			oval_ftsent_free(ofts_ent);
 		}
 
