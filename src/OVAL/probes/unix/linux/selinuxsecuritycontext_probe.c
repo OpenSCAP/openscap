@@ -51,7 +51,7 @@
 #include <selinux/context.h>
 
 #include "oval_fts.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 #include "util.h"
 #include "common/debug_priv.h"
 #include "probe/probe.h"

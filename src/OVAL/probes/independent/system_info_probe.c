@@ -83,7 +83,7 @@
 #include <errno.h>
 #include <limits.h>
 #include "system_info_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 #include "oscap_helpers.h"
 
 #define _REGEX_RES_VECSIZE     12

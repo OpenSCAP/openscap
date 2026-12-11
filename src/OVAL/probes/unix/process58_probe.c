@@ -105,7 +105,7 @@ extern char const *_cap_names[];
 #include <ctype.h>
 #include "common/oscap_buffer.h"
 #include "process58_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 #include "oscap_helpers.h"
 
 #define CHUNK_SIZE 1024

@@ -41,11 +41,9 @@
 #include "probe/entcmp.h"
 #include "debug_priv.h"
 #include "oval_fts.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 #ifdef __linux__
 #include <dirent.h>
-
-_Thread_local int offline_root_fd = -1;
 #endif
 #if defined(OS_SOLARIS)
 #include "fts_sun.h"

@@ -47,7 +47,7 @@
 #include "oval_sexp.h"
 #include "probe-table.h"
 #include "_oval_probe_handler.h"
-#include "probes/offline-root.h"
+#include "common/offline-root.h"
 
 #define __ERRBUF_SIZE 128
 

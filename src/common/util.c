@@ -35,6 +35,7 @@
 #include <sys/stat.h>
 
 #include "util.h"
+#include "offline-root.h"
 #include "_error.h"
 #include "oscap.h"
 #include "oscap_helpers.h"
@@ -378,6 +379,13 @@ char *oscap_path_join(const char *path1, const char *path2)
 	joined_path[joined_path_len] = '\0';
 	return joined_path;
 }
+
+#ifdef __linux__
+/* Declared by common/offline-root.h. Only the probe worker assigns to it, for
+ * the duration of a single object collection; everywhere else it stays -1 and
+ * the offline_root_* helpers open the scan root on demand. */
+_Thread_local int offline_root_fd = -1;
+#endif
 
 #ifndef OS_WINDOWS
 FILE *oscap_fopen_with_prefix(const char *prefix, const char *path)

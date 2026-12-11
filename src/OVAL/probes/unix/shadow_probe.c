@@ -61,7 +61,7 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include "shadow_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 
 #ifndef HAVE_SHADOW_H
 int shadow_probe_offline_mode_supported()

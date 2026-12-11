@@ -58,7 +58,7 @@
 
 #include <selinux/selinux.h>
 #include "selinuxboolean_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 
 
 /* These definitions and three functions were commandeered from SELinux internals

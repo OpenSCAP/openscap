@@ -67,7 +67,7 @@
 #include "common/debug_priv.h"
 #include "common/oscap_pcre.h"
 #include "partition_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 
 #ifndef MTAB_PATH
 # define MTAB_PATH "/proc/mounts"

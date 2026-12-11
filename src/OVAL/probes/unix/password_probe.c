@@ -67,7 +67,7 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include "password_probe.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 
 /*
  * fgetpwent() is a GNU/glibc extension; provide a portable fallback.

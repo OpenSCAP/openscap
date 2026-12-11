@@ -10,7 +10,7 @@
 
 #include "debug_priv.h"
 #include "dpkginfo-helper.h"
-#include "offline-root.h"
+#include "common/offline-root.h"
 
 #define DPKG_STATUS_BUFFER_SIZE 4096
 
