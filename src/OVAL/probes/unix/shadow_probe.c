@@ -61,6 +61,7 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include "shadow_probe.h"
+#include "offline-root.h"
 
 #ifndef HAVE_SHADOW_H
 int shadow_probe_offline_mode_supported()
@@ -255,17 +256,19 @@ static int read_shadow(SEXP_t *un_ent, probe_ctx *ctx)
 
 	if (ctx->offline_mode & PROBE_OFFLINE_OWN) {
 		const char *root = getenv("OSCAP_PROBE_ROOT");
+#ifdef __linux__
+		FILE *fp = offline_root_fopen(root, "/etc/shadow");
+#else
 		char *shadow_file_path = oscap_path_join(root, "/etc/shadow");
 		FILE *fp = fopen(shadow_file_path, "r");
-		if (fp == NULL) {
-			free(shadow_file_path);
+		free(shadow_file_path);
+#endif
+		if (fp == NULL)
 			return 1;
-		}
 		while ((sp = fgetspent(fp))) {
 			_process_struct_shadow(sp, un_ent, ctx);
 		}
 		fclose(fp);
-		free(shadow_file_path);
 	} else {
 		while ((sp = getspent())) {
 			_process_struct_shadow(sp, un_ent, ctx);
