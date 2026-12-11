@@ -22,7 +22,11 @@ function test_probes_process58_offline_mode {
     tmpdir=$(mktemp -t -d "test_offline_mode_process58.XXXXXX")
 
     if [[ "${VALID}" == "true" ]]; then
-        ln -s /proc $tmpdir
+        # Provide PID 1 inside the scan root so the probe can collect it offline.
+        mkdir -p "$tmpdir/proc/1"
+        printf '%s\n' 'cpu 0 0 0 0' 'btime 1700000000' > "$tmpdir/proc/stat"
+        printf '%s\n' '1 (fixture) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100' > "$tmpdir/proc/1/stat"
+        printf '%s\0' '/sbin/offline-test-init' > "$tmpdir/proc/1/cmdline"
     fi
 
     set_chroot_offline_test_mode "$tmpdir"

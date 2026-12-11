@@ -105,6 +105,7 @@ extern char const *_cap_names[];
 #include <ctype.h>
 #include "common/oscap_buffer.h"
 #include "process58_probe.h"
+#include "offline-root.h"
 #include "oscap_helpers.h"
 
 #define CHUNK_SIZE 1024
@@ -165,8 +166,7 @@ static void get_boot_time(void)
 
 	boot = 0;
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, sizeof(buf), "%s/proc/stat", prefix ? prefix : "");
-	sf = fopen(buf, "rt");
+	sf = offline_root_fopen(prefix, "/proc/stat");
 	if (sf == NULL)
 		return;
 
@@ -196,8 +196,8 @@ static int get_uids(int pid, struct result_info *r)
 
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
 
-	snprintf(buf, sizeof(buf), "%s/proc/%d/status", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/status", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
 		int line = 0;
 		__fsetlocking(sf, FSETLOCKING_BYCALLER);
@@ -214,8 +214,8 @@ static int get_uids(int pid, struct result_info *r)
 		fclose(sf);
 	}
 
-	snprintf(buf, sizeof(buf), "%s/proc/%d/loginuid", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/loginuid", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
 		if (fscanf(sf, "%u", &r->loginuid) < 1) {
 			dW("fscanf failed from %s", buf);
@@ -369,8 +369,8 @@ static int get_exec_shield_status(int pid) {
 	int ret = -1, read_items;
 
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, sizeof(buf), "%s/proc/%d/maps", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/maps", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
 		while (fgets(buf, sizeof(buf), sf)) {
 			read_items = sscanf(
@@ -399,9 +399,9 @@ static int get_exec_shield_status(int pid) {
  * @param buffer output buffer with non-zero size
  * @return ps-like command info or NULL
  */
-static inline bool get_process_cmdline(const char* filepath, struct oscap_buffer* const buffer){
+static inline bool get_process_cmdline(const char *prefix, const char* filepath, struct oscap_buffer* const buffer){
 
-	int fd = open(filepath, O_RDONLY, 0);
+	int fd = offline_root_open(prefix, filepath, O_RDONLY | O_NONBLOCK);
 
 	if (fd < 0) {
 		return false;
@@ -480,8 +480,7 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 	struct tm result;
 
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, PATH_MAX, "%s/proc", prefix ? prefix : "");
-	d = opendir(buf);
+	d = offline_root_opendir(prefix, "/proc");
 	if (d == NULL) {
 		return prefix ? PROBE_ESUCCESS : PROBE_EACCESS;
 	}
@@ -523,8 +522,8 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 			continue;
 
 		// Parse up the stat file for the proc
-		snprintf(buf, PATH_MAX, "%s/proc/%d/stat", prefix ? prefix : "", pid);
-		fd = open(buf, O_RDONLY, 0);
+		snprintf(buf, PATH_MAX, "/proc/%d/stat", pid);
+		fd = offline_root_open(prefix, buf, O_RDONLY | O_NONBLOCK);
 		if (fd < 0)
 			continue;
 		len = read(fd, buf, sizeof buf - 1);
@@ -557,8 +556,8 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 		if (state == 'Z') { // zombie
 			cmd = make_defunc_str(cmd_buffer);
 		} else {
-			snprintf(buf, PATH_MAX, "%s/proc/%d/cmdline", prefix ? prefix : "", pid);
-			if (get_process_cmdline(buf, cmdline_buffer)) {
+			snprintf(buf, PATH_MAX, "/proc/%d/cmdline", pid);
+			if (get_process_cmdline(prefix, buf, cmdline_buffer)) {
 				cmd = oscap_buffer_get_raw(cmdline_buffer); // use full cmdline
 			} else {
 				cmd = cmd_buffer + 1;
@@ -665,7 +664,7 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 	oscap_buffer_free(cmdline_buffer);
 
 	if (!any_pid_dir_found) {
-		dW("No data about processes could be read from '%s'.", buf);
+		dW("No data about processes could be read from '%s/proc'.", prefix ? prefix : "");
 	}
 	// In offline mode, empty /proc might be a normal situation and doesn't
 	// have to mean permissions problems
