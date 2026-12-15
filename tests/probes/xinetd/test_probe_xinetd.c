@@ -3,10 +3,40 @@
 #include <config.h>
 #endif
 
-#define XINETD_TEST
+#define XINETD_CONFPATH "xinetd.conf"
 #include <../../../../src/OVAL/probes/unix/xinetd_probe.c>
 
 #define EMPTYSTR_IF_NULL(val) val ? val : ""
+
+oval_result_t probe_entobj_cmp(SEXP_t *ent_obj, SEXP_t *val)
+{
+	/* Collection must stop before comparing services if initialization failed. */
+	abort();
+}
+
+static int check_collection_flag(oval_syschar_collection_flag_t expected)
+{
+	probe_ctx ctx = {
+		.probe_out = probe_cobj_new(SYSCHAR_FLAG_UNKNOWN, NULL, NULL, NULL),
+	};
+	void *config = xinetd_probe_init();
+	int rc = xinetd_probe_main(&ctx, config);
+	probe_cobj_compute_flag(ctx.probe_out);
+	oval_syschar_collection_flag_t flag = probe_cobj_get_flag(ctx.probe_out);
+	SEXP_t *messages = probe_cobj_get_msgs(ctx.probe_out);
+	size_t message_count = SEXP_list_length(messages);
+
+	SEXP_free(messages);
+	SEXP_free(ctx.probe_out);
+	xinetd_probe_fini(config);
+
+	if (rc != 0 || flag != expected || message_count != (expected == SYSCHAR_FLAG_ERROR ? 1 : 0)) {
+		fprintf(stderr, "Expected collection flag %d, got %d (probe return %d, messages %zu).\n",
+			expected, flag, rc, message_count);
+		return 1;
+	}
+	return 0;
+}
 
 static char *string_array_cstr(char **string_array)
 {
@@ -28,8 +58,14 @@ int main (int argc, char *argv[])
 
 	char *path, *serv, *prot;
 
+	if (argc == 2 && strcmp(argv[1], "--expect-error") == 0)
+		return check_collection_flag(SYSCHAR_FLAG_ERROR);
+	if (argc == 2 && strcmp(argv[1], "--expect-not-applicable") == 0)
+		return check_collection_flag(SYSCHAR_FLAG_NOT_APPLICABLE);
+
 	if (argc != 4) {
-		fprintf(stderr, "Usage: %s <path> <service> <protocol>\n", argv[0]);
+		fprintf(stderr, "Usage: %s <path> <service> <protocol> | --expect-error | --expect-not-applicable\n",
+			argv[0]);
 		return (1);
 	}
 

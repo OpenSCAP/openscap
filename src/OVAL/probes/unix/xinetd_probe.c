@@ -475,15 +475,19 @@ void xiconf_free(xiconf_t *xiconf)
 	return;
 }
 
-static xiconf_file_t *xiconf_read(const char *path, int flags)
+static xiconf_file_t *xiconf_read(const char *path, int flags, bool *missing)
 {
 	int fd;
 	struct stat st;
 
 	fd = open(path, O_RDONLY);
 
-	if (fd < 0)
+	if (fd < 0) {
+		if (missing != NULL) {
+			*missing = errno == ENOENT;
+		}
 		return (NULL);
+	}
 
 	if (fstat(fd, &st) < 0) {
 		close (fd);
@@ -504,6 +508,11 @@ static xiconf_file_t *xiconf_read(const char *path, int flags)
 	}
 
 	xiconf_file_t *file = malloc(sizeof(xiconf_file_t));
+	if (file == NULL) {
+		dE("Failed alloc memory for file.");
+		close(fd);
+		return NULL;
+	}
 
 	/* initialize items that don't need to have extra memory allocated for them */
 	file->fd    = fd;
@@ -523,11 +532,18 @@ static xiconf_file_t *xiconf_read(const char *path, int flags)
 		/* fallback method - copy the contents into memory */
 
 		file->inmem = malloc(file->inlen+1);
+		if (file->inmem == NULL) {
+			dE("Failed to alloc memory for file contents.");
+			close(fd);
+			free(file);
+			return (NULL);
+		}
 		file->inmem[file->inlen] = '\0';
 
 		if (read (file->fd, file->inmem, file->inlen) != (ssize_t)file->inlen) {
 			/* Can't read the contents of the file */
 			close (fd);
+			free(file->inmem);
 			free(file);
 			return (NULL);
 		}
@@ -559,7 +575,7 @@ static int xiconf_add_cfile(xiconf_t *xiconf, const char *path, int depth)
 	}
 
 	dD("Reading included file: %s", path);
-	xifile = xiconf_read (path, 0);
+	xifile = xiconf_read(path, 0, NULL);
 
 	if (xifile == NULL) {
 		dW("Failed to read file: %s", path);
@@ -590,13 +606,16 @@ static int xiconf_add_cfile(xiconf_t *xiconf, const char *path, int depth)
 #define tmpbuf_get(size) (((sizeof __tmpbuf)/sizeof(char))<(size)?malloc(sizeof(char)*(size)):__tmpbuf)
 #define tmpbuf_free(ptr) do { if ((ptr) != __tmpbuf) free(ptr); (ptr) = NULL; } while(0)
 
-xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
+static xiconf_t *xiconf_parse_with_status(const char *path, unsigned int max_depth, bool *missing)
 {
 	xiconf_t      *xiconf;
 	xiconf_file_t *xifile; /* pointer to the currently parsed file */
 	size_t         findex; /* index of currently parsed file */
 
 	tmpbuf_def(512);
+
+	if (missing != NULL)
+		*missing = false;
 
 	if (path == NULL)
 		return (NULL);
@@ -606,7 +625,7 @@ xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
 	if (xiconf == NULL)
 		return (NULL);
 
-	xifile = xiconf_read(path, 0);
+	xifile = xiconf_read(path, 0, missing);
 
 	if (xifile == NULL) {
 		xiconf_free(xiconf);
@@ -746,7 +765,8 @@ xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
 
 				switch (inctype) {
 				case XICONF_INCTYPE_FILE:
-					strncpy (pathbuf, inclarg, sizeof(pathbuf)-1);
+					strncpy(pathbuf, inclarg, sizeof(pathbuf)-1);
+					pathbuf[sizeof(pathbuf)-1] = '\0';
 
 					dD("includefile: %s", pathbuf);
 
@@ -833,6 +853,11 @@ xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
 	}
 
 	return (xiconf);
+}
+
+xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
+{
+	return xiconf_parse_with_status(path, max_depth, NULL);
 }
 
 int xiconf_update(xiconf_t *xiconf)
@@ -1640,7 +1665,6 @@ int op_assign_enabled(void *var, char *val)
 #define XINETD_CONFDEPTH 32
 #endif
 
-#ifndef XINETD_TEST
 static void xiservice_process_query(probe_ctx *ctx, SEXP_t *service_name, SEXP_t *protocol, const xiconf_service_t *xsrv)
 {
 	SEXP_t *xres_service_name, *xres_protocol, *item;
@@ -1677,14 +1701,20 @@ int xinetd_probe_offline_mode_supported()
 	return PROBE_OFFLINE_CHROOT;
 }
 
+static char xinetd_config_error;
+
 void *xinetd_probe_init(void)
 {
-	return xiconf_parse(XINETD_CONFPATH, XINETD_CONFDEPTH);
+	bool missing;
+	xiconf_t *config = xiconf_parse_with_status(XINETD_CONFPATH, XINETD_CONFDEPTH, &missing);
+	if (config == NULL && !missing)
+		return &xinetd_config_error;
+	return config;
 }
 
 void xinetd_probe_fini(void *arg)
 {
-	if (arg != NULL)
+	if (arg != &xinetd_config_error)
 		xiconf_free(arg);
 }
 
@@ -1702,6 +1732,15 @@ int xinetd_probe_main(probe_ctx *ctx, void *arg)
 	if (arg == NULL) {
 		probe_cobj_set_flag(probe_ctx_getresult(ctx), SYSCHAR_FLAG_NOT_APPLICABLE);
 		return (0);
+	}
+	if (arg == &xinetd_config_error) {
+		SEXP_t *result = probe_ctx_getresult(ctx);
+		SEXP_t *msg = probe_msg_creat(OVAL_MESSAGE_LEVEL_ERROR,
+			"Unable to read or parse xinetd configuration: " XINETD_CONFPATH);
+		probe_cobj_add_msg(result, msg);
+		SEXP_free(msg);
+		probe_cobj_set_flag(result, SYSCHAR_FLAG_ERROR);
+		return 0;
 	}
 
         object = probe_ctx_getobject(ctx);
@@ -1775,4 +1814,3 @@ int xinetd_probe_main(probe_ctx *ctx, void *arg)
 	probe_cobj_set_flag(probe_ctx_getresult(ctx), SYSCHAR_FLAG_ERROR);
 	return err;
 }
-#endif

@@ -62,6 +62,26 @@ function test_probe_xinetd_parser {
     return $ret_val
 }
 
+function test_probe_xinetd_collection_errors (
+    local test_probe="$PWD/test_probe_xinetd"
+    local test_dir
+    test_dir=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$test_dir"' EXIT
+    cd "$test_dir" || return 1
+
+    "$test_probe" --expect-not-applicable || return 1
+
+    mkdir xinetd.conf || return 1
+    "$test_probe" --expect-error || return 1
+    rmdir xinetd.conf || return 1
+
+    printf 'service foo\nmissing opening brace\n' > xinetd.conf || return 1
+    "$test_probe" --expect-error || return 1
+
+    printf 'service foo\n{\n protocol = %0257d\n port = 12345\n}\n' 0 > xinetd.conf || return 1
+    "$test_probe" --expect-error
+)
+
 function test_probe_xinetd_regression_stringlist {
     output=$(./test_probe_xinetd "${srcdir}/xinetd_G.conf" rsync tcp | sed -n 's|.*only_from:[[:space:]]*\(only_this_is_allowed\)[[:space:]]*$|\1|p')
 
@@ -86,6 +106,7 @@ test_init
 
 if [ -z ${CUSTOM_OSCAP+x} ] ; then
     test_run "test_probe_xinetd_parser" test_probe_xinetd_parser
+    test_run "xinetd collection errors" test_probe_xinetd_collection_errors
     test_run "xinetd parser regression test: string list" test_probe_xinetd_regression_stringlist
     test_run "test_probe_xinetd_duplicates" test_probe_xinetd_duplicates
 fi
