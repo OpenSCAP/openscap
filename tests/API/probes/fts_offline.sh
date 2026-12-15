@@ -4,7 +4,7 @@
 
 set -e -o pipefail
 
-if [ -n "${CUSTOM_OSCAP+x}" ] || [ "$(uname -s)" != Linux ]; then
+if [[ -n "${CUSTOM_OSCAP+x}" ]] || [[ "$(uname -s)" != Linux ]]; then
 	exit 255
 fi
 
@@ -35,7 +35,7 @@ status=0
 		"equals" "/deep" "equals" "entry" '' '' \
 		"-1" "directories" "down" "all"
 ) || status=$?
-if [ "$status" -ne 2 ]; then
+if [[ "$status" -ne 2 ]]; then
 	echo "Expected an offline traversal error when directory descriptors run out." >&2
 	exit 1
 fi

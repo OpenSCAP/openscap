@@ -21,7 +21,7 @@ function test_probes_partition {
     $OSCAP oval eval --results "$RF" "$DF" 2>"$stderr"
     set_offline_chroot_dir ""
 
-    [ -f "$RF" ]
+    [[ -f "$RF" ]]
 
     result="$RF"
     assert_exists 1 "/oval_results/results/system/tests/test[@result=\"$expected\"][@test_id=\"oval:1:tst:1\"]"

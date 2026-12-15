@@ -49,7 +49,7 @@ function test_offline_mode_textfilecontent54 (
     echo "bar filename pattern" > "$image_dir/bar.filename"
     echo "foo filename pattern" > "$image_dir/zzz/foo.filename"
 
-    if [ "$(uname -s)" = Linux ]; then
+    if [[ "$(uname -s)" = Linux ]]; then
         set_offline_chroot_dir "$temp_dir"
     else
         set_chroot_offline_test_mode "$temp_dir"
@@ -57,7 +57,7 @@ function test_offline_mode_textfilecontent54 (
     $OSCAP oval eval --results "$result" "$definitions"
     unset_chroot_offline_test_mode
 
-    [ -s "$result" ]
+    [[ -s "$result" ]]
 
     assert_exists 1 '/oval_results/results/system/oval_system_characteristics/system_data'
 

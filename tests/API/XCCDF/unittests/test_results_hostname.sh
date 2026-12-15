@@ -22,7 +22,7 @@ $OSCAP xccdf eval --results "$result" "$srcdir/test_single_rule.ds.xml" || ret=$
 assert_exists 0 '/Benchmark/TestResult/target[text()="hostname_defined_in_etc_hostname"]'
 assert_exists 1 '/Benchmark/TestResult/target[text()="hostname_defined_in_proc_sys_kernel"]'
 
-if [ "$(uname -s)" = Linux ]; then
+if [[ "$(uname -s)" = Linux ]]; then
 	# A symlink that points outside of the scan root must not be followed,
 	# otherwise the host file content ends up in the <target> element.
 	secret=$(mktemp)
