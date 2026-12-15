@@ -230,6 +230,39 @@ static void offline_descend(struct oval_fts_tree *tree)
 	tree->directory = dir;
 }
 
+static void offline_free_entry(struct oval_fts_tree *tree)
+{
+	FTSENT *entry = tree->entry;
+	if (entry == NULL)
+		return;
+	free(entry->fts_path);
+	free(entry);
+	tree->entry = NULL;
+}
+
+static FTSENT *offline_read_children(struct oval_fts_tree *tree)
+{
+	while (tree->directory != NULL) {
+		struct offline_directory *dir = tree->directory;
+		errno = 0;
+		struct dirent *child = readdir(dir->stream);
+		if (child == NULL) {
+			if (errno != 0)
+				offline_traversal_error(tree->result, dir->path, errno);
+			offline_pop_directory(tree);
+			continue;
+		}
+		if (strcmp(child->d_name, ".") == 0 || strcmp(child->d_name, "..") == 0)
+			continue;
+		char *path = oscap_path_join(dir->path, child->d_name);
+		FTSENT *entry = offline_make_entry(tree, path, dir->level + 1);
+		if (entry != NULL && entry->fts_info != FTS_NS)
+			return entry;
+		offline_free_entry(tree);
+	}
+	return NULL;
+}
+
 static FTSENT *offline_tree_read(struct oval_fts_tree *tree)
 {
 	FTSENT *entry = tree->entry;
@@ -246,9 +279,7 @@ static FTSENT *offline_tree_read(struct oval_fts_tree *tree)
 		if (entry->fts_info == FTS_D && instruction != FTS_SKIP
 		    && (!(tree->options & FTS_XDEV) || tree->stat.st_dev == tree->start_device))
 			offline_descend(tree);
-		free(entry->fts_path);
-		free(entry);
-		tree->entry = NULL;
+		offline_free_entry(tree);
 	}
 	if (tree->start_path != NULL) {
 		char *path = tree->start_path;
@@ -256,29 +287,7 @@ static FTSENT *offline_tree_read(struct oval_fts_tree *tree)
 		entry = offline_make_entry(tree, path, 0);
 		return entry != NULL && entry->fts_info != FTS_NS ? entry : NULL;
 	}
-	while (tree->directory != NULL) {
-		struct offline_directory *dir = tree->directory;
-		errno = 0;
-		struct dirent *child = readdir(dir->stream);
-		if (child == NULL) {
-			if (errno != 0)
-				offline_traversal_error(tree->result, dir->path, errno);
-			offline_pop_directory(tree);
-			continue;
-		}
-		if (strcmp(child->d_name, ".") == 0 || strcmp(child->d_name, "..") == 0)
-			continue;
-		char *path = oscap_path_join(dir->path, child->d_name);
-		if (path != NULL && (entry = offline_make_entry(tree, path, dir->level + 1)) != NULL
-		    && entry->fts_info != FTS_NS)
-			return entry;
-		if (tree->entry != NULL) {
-			free(tree->entry->fts_path);
-			free(tree->entry);
-			tree->entry = NULL;
-		}
-	}
-	return NULL;
+	return offline_read_children(tree);
 }
 #endif
 
@@ -346,10 +355,7 @@ static void oval_tree_close(struct oval_fts_tree *tree)
 	while (tree->directory != NULL)
 		offline_pop_directory(tree);
 	free(tree->start_path);
-	if (tree->entry != NULL) {
-		free(tree->entry->fts_path);
-		free(tree->entry);
-	}
+	offline_free_entry(tree);
 #endif
 	free(tree);
 }
