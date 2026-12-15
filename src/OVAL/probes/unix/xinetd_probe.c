@@ -762,14 +762,17 @@ xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
 					struct dirent *dent = NULL;
 
 					dD("includedir open: %s", inclarg);
+					if (strnlen(inclarg, sizeof(pathbuf)) >= sizeof(pathbuf)) {
+						dW("includedir: %s is too long", inclarg);
+						break;
+					}
 					dirfp = opendir (inclarg);
 
 					if (dirfp == NULL) {
 						dW("Can't open includedir: %s; %d, %s.", inclarg, errno, strerror (errno));
 						break;
 					}
-
-					strcpy (pathbuf, inclarg);
+					strcpy(pathbuf, inclarg);
 					incllen = strlen(inclarg);
 
 					if (pathbuf[incllen - 1] != PATH_SEPARATOR) {
@@ -800,6 +803,11 @@ xiconf_t *xiconf_parse(const char *path, unsigned int max_depth)
 							continue;
 						}
 
+						size_t appendSize = sizeof(pathbuf) - incllen;
+						if (strnlen(dent->d_name, appendSize) >= appendSize) {
+							dW("xinetd service directory name %s is too long.", dent->d_name);
+							continue;
+						}
 						strcpy(pathbuf + incllen, dent->d_name);
 
 						if (xiconf_add_cfile (xiconf, pathbuf, xifile->depth + 1) != 0)
@@ -1140,6 +1148,17 @@ finish_section:
 		 * (in case it's not already there)
 		 */
 		st = NULL;
+		if (scur->name == NULL || scur->protocol == NULL) {
+			dE("name or protocol is null");
+			return -1;
+		}
+
+		const size_t append_size = strnlen(scur->name, sizeof(st_key)) + strnlen(scur->protocol, sizeof(st_key));
+		if (append_size >= sizeof(st_key)) {
+			dE("xinetd service name %s or %s protocol is too long.", scur->name, scur->protocol);
+			return -1;
+		}
+
 		strcpy(st_key, scur->name);
 		strcat(st_key, scur->protocol);
 
@@ -1219,7 +1238,7 @@ xiconf_strans_t *xiconf_getservice(xiconf_t *xiconf, char *name, char *prot)
 	if (name == NULL || prot == NULL)
 		return (NULL);
 
-	if (strlen(name) + strlen(prot) > XICFG_STRANS_MAXKEYLEN)
+	if (strnlen(name, sizeof(strans_key)) + strnlen(prot, sizeof(strans_key)) >= sizeof(strans_key))
 		return (NULL);
 
 	strcpy(strans_key, name);
