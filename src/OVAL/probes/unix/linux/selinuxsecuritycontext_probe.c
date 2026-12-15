@@ -56,6 +56,7 @@
 #include "common/debug_priv.h"
 #include "probe/probe.h"
 #include "selinuxsecuritycontext_probe.h"
+#include "../offline-process-context.h"
 
 #define FILE_SEPARATOR '/'
 
@@ -167,14 +168,14 @@ static SEXP_t *create_file_probe_item_with_range(
 
 static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 	SEXP_t *pid_sexp, *item;
-	char *pid_context;
 	context_t context;
 	int pid_number;
 	DIR *proc;
 	struct dirent *dir_entry;
 	const char *user, *role, *type, *range;
 
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
+	const bool offline = ctx->offline_mode == PROBE_OFFLINE_OWN;
+	const char *prefix = offline ? getenv("OSCAP_PROBE_ROOT") : NULL;
 	proc = offline_root_opendir(prefix, "/proc");
 	if (proc == NULL) {
 		int error = errno;
@@ -192,14 +193,30 @@ static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 		pid_sexp = SEXP_number_newi_32(pid_number);
 		if (probe_entobj_cmp(pid_ent, pid_sexp) == OVAL_RESULT_TRUE) {
 
-			if (getpidcon(pid_number, &pid_context) == -1) {
-				/* error getting pid selinux context */
-				dW("Can't get selinux context for process %d", pid_number);
+			if (offline) {
+				context = offline_process_context(prefix, pid_number);
+			} else {
+				char *pid_context;
+				if (getpidcon(pid_number, &pid_context) == -1) {
+					dW("Can't get selinux context for process %d", pid_number);
+					SEXP_free(pid_sexp);
+					continue;
+				}
+				context = context_new(pid_context);
+				freecon(pid_context);
+			}
+
+			if (context == NULL) {
+				if (offline) {
+					item = probe_item_create(OVAL_LINUX_SELINUXSECURITYCONTEXT, NULL,
+						"pid", OVAL_DATATYPE_INTEGER, (int64_t)pid_number,
+						NULL);
+					probe_item_setstatus(item, SYSCHAR_STATUS_NOT_COLLECTED);
+					probe_item_collect(ctx, item);
+				}
 				SEXP_free(pid_sexp);
 				continue;
 			}
-
-			context = context_new(pid_context);
 
 			user = context_user_get(context);
 			role = context_role_get(context);
@@ -220,7 +237,6 @@ static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 			probe_item_collect(ctx, item);
 
 			context_free(context);
-			freecon(pid_context);
 		}
 		SEXP_free(pid_sexp);
 	}
