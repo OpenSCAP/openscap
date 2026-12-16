@@ -84,6 +84,7 @@
 #include "helpers.h"
 #include "xccdf_impl.h"
 #include "common/_error.h"
+#include "common/offline-root.h"
 #include "oscap_text.h"
 #include "common/debug_priv.h"
 #include "source/oscap_source_priv.h"
@@ -279,11 +280,19 @@ static char *_get_etc_hostname(const char *oscap_probe_root)
 	char *ret = NULL;
 	int rc;
 
+#ifdef __linux__
+	fp = offline_root_fopen(oscap_probe_root, "/etc/hostname");
+#else
 	fp = oscap_fopen_with_prefix(oscap_probe_root, "/etc/hostname");
+#endif
 
 	if (fp == NULL) {
 		dD("Trying to use /proc/sys/kernel/hostname instead of /etc/hostname");
+#ifdef __linux__
+		fp = offline_root_fopen(oscap_probe_root, "/proc/sys/kernel/hostname");
+#else
 		fp = oscap_fopen_with_prefix(oscap_probe_root, "/proc/sys/kernel/hostname");
+#endif
 	}
 
 	if (fp == NULL)

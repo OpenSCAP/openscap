@@ -26,6 +26,8 @@
 struct probe_common_main_argument {
 	oval_subtype_t subtype;
 	sch_queuedata_t *queuedata;
+	int offline_root_fd;
+	int offline_root_error;
 };
 void *probe_common_main(void *);
 

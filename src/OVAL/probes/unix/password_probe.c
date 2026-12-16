@@ -67,6 +67,7 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include "password_probe.h"
+#include "common/offline-root.h"
 
 /*
  * fgetpwent() is a GNU/glibc extension; provide a portable fallback.
@@ -242,7 +243,7 @@ int password_probe_offline_mode_supported()
 }
 
 #else
-static void _process_struct_passwd(struct passwd *pw, const char *lastlog, SEXP_t *un_ent, probe_ctx *ctx, oval_schema_version_t over)
+static void _process_struct_passwd(struct passwd *pw, const char *root, SEXP_t *un_ent, probe_ctx *ctx, oval_schema_version_t over)
 {
         SEXP_t *un;
         struct result_info r;
@@ -264,7 +265,13 @@ static void _process_struct_passwd(struct passwd *pw, const char *lastlog, SEXP_
         r.last_login = -1;
 
         if (oval_schema_version_cmp(over, OVAL_SCHEMA_VERSION(5.10)) >= 0) {
+#ifdef __linux__
+                FILE *ll_fp = offline_root_fopen(root, _PATH_LASTLOG);
+#else
+                char *lastlog = oscap_path_join(root, _PATH_LASTLOG);
                 FILE *ll_fp = fopen(lastlog, "r");
+                free(lastlog);
+#endif
 
                 if (ll_fp != NULL) {
                         struct lastlog ll;
@@ -288,23 +295,22 @@ static int read_password(SEXP_t *un_ent, probe_ctx *ctx, oval_schema_version_t o
 		const char *root = getenv("OSCAP_PROBE_ROOT");
 		if (root == NULL)
 			return 1;
+#ifdef __linux__
+		FILE *fp = offline_root_fopen(root, "/etc/passwd");
+#else
 		char *passwd_file_path = oscap_path_join(root, "/etc/passwd");
-		char *lastlog_file_path = oscap_path_join(root, _PATH_LASTLOG);
 		FILE *fp = fopen(passwd_file_path, "r");
-		if (fp == NULL) {
-			free(passwd_file_path);
-			free(lastlog_file_path);
+		free(passwd_file_path);
+#endif
+		if (fp == NULL)
 			return 1;
-		}
 		while ((pw = fgetpwent(fp))) {
-			_process_struct_passwd(pw, lastlog_file_path, un_ent, ctx, over);
+			_process_struct_passwd(pw, root, un_ent, ctx, over);
 		}
 		fclose(fp);
-		free(passwd_file_path);
-		free(lastlog_file_path);
 	} else {
 		while ((pw = getpwent())) {
-			_process_struct_passwd(pw, _PATH_LASTLOG, un_ent, ctx, over);
+			_process_struct_passwd(pw, NULL, un_ent, ctx, over);
 		}
 		endpwent();
 	}

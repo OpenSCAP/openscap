@@ -67,6 +67,7 @@
 #include "common/debug_priv.h"
 #include "common/oscap_pcre.h"
 #include "partition_probe.h"
+#include "common/offline-root.h"
 
 #ifndef MTAB_PATH
 # define MTAB_PATH "/proc/mounts"
@@ -158,17 +159,29 @@ static int collect_item(probe_ctx *ctx, oval_schema_version_t over, struct mnten
 {
         SEXP_t *item;
         char   *uuid = "", *tok, *save = NULL, **mnt_opts = NULL;
-        char path[PATH_MAX];
         uint8_t mnt_ocnt;
         struct statvfs stvfs;
 
         /*
          * Get FS stats
          */
-        const char *prefix = getenv("OSCAP_PROBE_ROOT");
-        snprintf(path, PATH_MAX, "%s%s", prefix ? prefix : "", mnt_ent->mnt_dir);
-        if (statvfs(path, &stvfs) != 0) {
-                dE("Can't statvfs %s: errno=%d, %s.", path, errno, strerror(errno));
+         const char *prefix = getenv("OSCAP_PROBE_ROOT");
+         int stat_result;
+#ifdef __linux__
+         if (prefix != NULL && *prefix != '\0') {
+                 int fd = offline_root_open(prefix, mnt_ent->mnt_dir, O_PATH);
+                 stat_result = fd < 0 ? -1 : fstatvfs(fd, &stvfs);
+                 if (fd >= 0)
+                         close(fd);
+         } else
+#endif
+         {
+                 char path[PATH_MAX];
+                 snprintf(path, sizeof(path), "%s%s", prefix ? prefix : "", mnt_ent->mnt_dir);
+                 stat_result = statvfs(path, &stvfs);
+         }
+         if (stat_result != 0) {
+                 dE("Can't statvfs %s: errno=%d, %s.", mnt_ent->mnt_dir, errno, strerror(errno));
                 return (-1);
         }
 
@@ -278,7 +291,7 @@ int partition_probe_main(probe_ctx *ctx, void *probe_arg)
         int   mnt_fd;
         struct statfs stfs;
 
-        mnt_fd = open(mnt_path, O_RDONLY);
+         mnt_fd = offline_root_open(prefix, MTAB_PATH, O_RDONLY | O_NONBLOCK);
 
         if (mnt_fd < 0) {
                 if (!prefix)

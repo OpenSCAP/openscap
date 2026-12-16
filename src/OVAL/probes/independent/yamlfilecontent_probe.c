@@ -392,7 +392,7 @@ cleanup:
 	return ret;
 }
 
-static int process_yaml_file(const char *prefix, const char *path, const char *filename, const char *yamlpath, probe_ctx *ctx)
+static int process_yaml_file(const OVAL_FTS *ofts, const char *prefix, const char *path, const char *filename, const char *yamlpath, probe_ctx *ctx)
 {
 	int ret = 0, tmp_fd = -1;
 	FILE *yaml_file = NULL;
@@ -406,14 +406,13 @@ static int process_yaml_file(const char *prefix, const char *path, const char *f
 	yaml_parser_t parser;
 	yaml_parser_initialize(&parser);
 
-	char *filepath_with_prefix = oscap_path_join(prefix, filepath);
 	struct stat st;
 
-	tmp_fd = open(filepath_with_prefix, O_RDONLY | O_NONBLOCK);
+	tmp_fd = oval_fts_open_file(ofts, filepath, O_RDONLY | O_NONBLOCK);
 	if (tmp_fd == -1) {
 		if (errno != ENOENT && errno != EACCES && errno != ENOTDIR
 		    && errno != ENAMETOOLONG && errno != ELOOP)
-			result_error("Unable to open file '%s': %s", filepath_with_prefix, strerror(errno));
+			result_error("Unable to open file '%s': %s", filepath, strerror(errno));
 		goto cleanup;
 	}
 	if (fstat(tmp_fd, &st) == -1
@@ -422,7 +421,7 @@ static int process_yaml_file(const char *prefix, const char *path, const char *f
 		goto cleanup;
 	yaml_file = fdopen(tmp_fd, "r");
 	if (yaml_file == NULL) {
-		result_error("Unable to open file '%s': %s", filepath_with_prefix, strerror(errno));
+		result_error("Unable to open file '%s': %s", filepath, strerror(errno));
 		goto cleanup;
 	}
 	tmp_fd = -1;
@@ -452,7 +451,6 @@ cleanup:
 	if (yaml_file != NULL)
 		fclose(yaml_file);
 	yaml_parser_delete(&parser);
-	free(filepath_with_prefix);
 	free(filepath);
 
 	return ret;
@@ -513,7 +511,7 @@ int yamlfilecontent_probe_main(probe_ctx *ctx, void *arg)
 			while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
 				if (ofts_ent->fts_info == FTS_F
 					|| ofts_ent->fts_info == FTS_SL) {
-					process_yaml_file(prefix, ofts_ent->path, ofts_ent->file,
+					process_yaml_file(ofts, prefix, ofts_ent->path, ofts_ent->file,
 						yamlpath_str, ctx);
 				}
 				oval_ftsent_free(ofts_ent);

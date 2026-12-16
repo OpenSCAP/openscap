@@ -66,12 +66,14 @@
 		}						\
 	} while (0)
 
+struct oval_fts_tree;
+
 typedef struct {
 	/* oval_fts_read_match_path() state */
-	FTS *ofts_match_path_fts;
+	struct oval_fts_tree *ofts_match_path_fts;
 	FTSENT *ofts_match_path_fts_ent;
 	/* oval_fts_read_recurse_path() state */
-	FTS *ofts_recurse_path_fts;
+	struct oval_fts_tree *ofts_recurse_path_fts;
 	int ofts_recurse_path_fts_opts;
 	int ofts_recurse_path_curdepth;
 	char *ofts_recurse_path_pthcpy;
@@ -94,6 +96,7 @@ typedef struct {
 
 	fsdev_t *localdevs;
 	const char *prefix;
+	int root_fd;
 } OVAL_FTS;
 
 #define OVAL_RECURSE_DIRECTION_NONE 0 /* default */
@@ -128,5 +131,7 @@ OVAL_FTSENT *oval_fts_read(OVAL_FTS *ofts);
 int          oval_fts_close(OVAL_FTS *ofts);
 
 void oval_ftsent_free(OVAL_FTSENT *ofts_ent);
+
+int oval_fts_open_file(const OVAL_FTS *ofts, const char *path, int flags);
 
 #endif /* OVAL_FTS_H */

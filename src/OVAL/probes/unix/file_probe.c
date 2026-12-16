@@ -55,6 +55,8 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include "oval_fts.h"
+#include <fcntl.h>
+#include <unistd.h>
 #include "SEAP/generic/rbt/rbt.h"
 #include "common/debug_priv.h"
 #include "file_probe.h"
@@ -304,7 +306,7 @@ static SEXP_t *has_extended_acl(const char *path)
 #endif
 }
 
-static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, oval_schema_version_t over, struct ID_cache *cache, struct gr_sexps *grs, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
+static int file_cb(const OVAL_FTS *ofts, const char *prefix, const char *p, const char *f, void *ptr, oval_schema_version_t over, struct ID_cache *cache, struct gr_sexps *grs, SEXP_t *gr_lastpath, struct oscap_list *blocked_paths)
 {
         char path_buffer[PATH_MAX];
         SEXP_t *item;
@@ -329,8 +331,21 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 		return 0;
 	}
 
-	char *st_path_with_prefix = oscap_path_join(prefix, st_path);
-	if (lstat(st_path_with_prefix, &st) == -1) {
+	char *st_path_with_prefix = NULL;
+	int stat_result;
+#ifdef __linux__
+	if (ofts->root_fd >= 0) {
+		int fd = oval_fts_open_file(ofts, st_path, O_PATH | O_NOFOLLOW);
+		stat_result = fd < 0 ? -1 : fstat(fd, &st);
+		if (fd >= 0)
+			close(fd);
+	} else
+#endif
+	{
+		st_path_with_prefix = oscap_path_join(prefix, st_path);
+		stat_result = lstat(st_path_with_prefix, &st);
+	}
+	if (stat_result == -1) {
                 dD("lstat failed when processing %s: errno=%u, %s.", st_path, errno, strerror (errno));
 		/*
 		 * Whatever the reason of this lstat error (for example the file may
@@ -362,9 +377,19 @@ static int file_cb(const char *prefix, const char *p, const char *f, void *ptr, 
 		} else
 			SEXP_string_new_r(gr_lastpath, p, strlen(p));
 
-		if (oval_schema_version_cmp(over, OVAL_SCHEMA_VERSION(5.7)) < 0) {
-			se_acl = NULL;
-		} else {
+		se_acl = NULL;
+		if (oval_schema_version_cmp(over, OVAL_SCHEMA_VERSION(5.7)) >= 0) {
+#ifdef __linux__
+			if (ofts->root_fd >= 0) {
+				int fd = oval_fts_open_file(ofts, st_path, O_PATH);
+				if (fd >= 0) {
+					char fd_path[64];
+					snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+					se_acl = has_extended_acl(fd_path);
+					close(fd);
+				}
+			} else
+#endif
 			se_acl = has_extended_acl(st_path_with_prefix);
 		}
 		free(st_path_with_prefix);
@@ -513,7 +538,7 @@ int file_probe_main(probe_ctx *ctx, void *mutex)
 
 	if ((ofts = oval_fts_open_prefixed(prefix, path, filename, filepath, behaviors, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			if (file_cb(prefix, ofts_ent->path, ofts_ent->file, &cbargs, over, cache, grs, &gr_lastpath, ctx->blocked_paths) != 0) {
+			if (file_cb(ofts, prefix, ofts_ent->path, ofts_ent->file, &cbargs, over, cache, grs, &gr_lastpath, ctx->blocked_paths) != 0) {
 				oval_ftsent_free(ofts_ent);
 				break;
 			}

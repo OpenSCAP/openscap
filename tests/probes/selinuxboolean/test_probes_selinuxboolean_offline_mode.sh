@@ -2,54 +2,64 @@
 
 set -e -o pipefail
 
-. $builddir/tests/test_common.sh
+. "$builddir/tests/test_common.sh"
 
 function test_probes_selinuxboolean_offline_mode {
-    local VALID=$1
+    local root=$1
+    local expected=$2
 
-    # if the user doesn't have SELinux enabled we will skip the test
-    selinuxenabled || return 255
-
-    probecheck "selinuxboolean" || return 255
-
-    local ret_val=0;
+    local ret_val=0
     local DF="${srcdir}/test_probes_selinuxboolean_offline_mode.xml"
     local RF="test_probes_selinuxboolean_offline_mode.results.xml"
-    local stderr=$(mktemp $1.err.XXXXXX)
+    local stderr
+    stderr=$(mktemp "$expected.err.XXXXXX")
     echo "stderr file: $stderr"
 
-    [ -f $RF ] && rm -f $RF
-
-    tmpdir=$(mktemp -t -d "test_offline_mode_selinuxboolean.XXXXXX")
-
-    if [[ "${VALID}" == "true" ]]; then
-        ln -s /sys $tmpdir
-    fi
-
-    set_chroot_offline_test_mode "$tmpdir"
-
-    $OSCAP oval eval --results $RF $DF 2>$stderr
-
-    unset_chroot_offline_test_mode
-
-    [ -f $RF ]
+    rm -f "$RF"
+    set_offline_chroot_dir "$root"
+    $OSCAP oval eval --results "$RF" "$DF" 2>"$stderr"
+    set_offline_chroot_dir ""
 
     result="$RF"
+    assert_exists 1 "/oval_results/results/system/tests/test[@result=\"$expected\"][@test_id=\"oval:1:tst:1\"]"
 
-    if [[ "${VALID}" == "true" ]]; then
-        assert_exists 1 '/oval_results/results/system/tests/test[@result="true"][@test_id="oval:1:tst:1"]'
-        verify_results "def" $DF $RF 1 && verify_results "tst" $DF $RF 1
-    else
-        assert_exists 1 '/oval_results/results/system/tests/test[@result="false"][@test_id="oval:1:tst:1"]'
+    if [[ "$expected" == "true" ]]; then
+        verify_results "def" "$DF" "$RF" 1
+        verify_results "tst" "$DF" "$RF" 1
     fi
 
-    grep -Ei "(W: |E: )" $stderr && ret_val=1 && echo "There is an error and/or a warning in the output!"
-    rm $stderr
-
-    rm -rf ${tmpdir}
+    if grep -Ei "(W: |E: )" "$stderr"; then
+        echo "There is an error and/or a warning in the output!"
+        ret_val=1
+    fi
+    rm "$stderr"
 
     return $ret_val
 }
 
-test_run "Basic selinuxboolean probe test for offline mode"                  test_probes_selinuxboolean_offline_mode "true"
-test_run "Basic selinuxboolean probe test for offline mode (invalid prefix)" test_probes_selinuxboolean_offline_mode "false"
+if [[ "${1:-}" == "--mount-selinuxfs" ]]; then
+    tmpdir=$2
+    mount --bind /sys/fs/selinux "$tmpdir/sys/fs/selinux"
+    test_run "SELinux boolean probe offline with selinuxfs" 'test_probes_selinuxboolean_offline_mode "$tmpdir" true'
+    exit
+fi
+
+probecheck "selinuxboolean" || exit 0
+
+tmpdir=$(mktemp -t -d "test_offline_mode_selinuxboolean.XXXXXX")
+trap 'rm -rf -- "$tmpdir"' EXIT
+test_run "SELinux boolean probe offline without selinuxfs" 'test_probes_selinuxboolean_offline_mode "$tmpdir" false'
+
+if ! selinuxenabled; then
+    echo "SKIPPED: SELinux boolean probe offline with selinuxfs (SELinux is disabled)." >&2
+    exit 0
+fi
+
+mkdir -p "$tmpdir/sys/fs/selinux"
+# Check mount support separately so a probe failure cannot be mistaken for a skip.
+unshare_args=(--map-root-user --mount)
+if unshare "${unshare_args[@]}" mount --bind /sys/fs/selinux "$tmpdir/sys/fs/selinux"; then
+    unshare "${unshare_args[@]}" "$BASH" "$0" --mount-selinuxfs "$tmpdir"
+else
+    echo "SKIPPED: SELinux boolean probe offline with selinuxfs (cannot bind-mount selinuxfs in a private namespace)." >&2
+fi

@@ -75,158 +75,125 @@ static int mem2hex (uint8_t *mem, size_t mlen, char *str, size_t slen)
         return (0);
 }
 
-static int filehash_cb (const char *prefix, const char *p, const char *f, probe_ctx *ctx, oval_schema_version_t over)
+static SEXP_t *filehash_error_item(const char *filepath, const char *path, const char *filename)
 {
-        SEXP_t *itm;
-        char   pbuf[PATH_MAX+1];
-        size_t plen, flen;
-	bool include_filepath;
-        int fd;
+	SEXP_t *itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
+			"filepath", OVAL_DATATYPE_STRING, filepath,
+			"path",     OVAL_DATATYPE_STRING, path,
+			"filename", OVAL_DATATYPE_STRING, filename,
+			NULL);
+	probe_item_setstatus(itm, SYSCHAR_STATUS_ERROR);
+	return itm;
+}
 
-        if (f == NULL)
-                return (0);
+static int filehash_cb(const OVAL_FTS *ofts, const char *p, const char *f, probe_ctx *ctx, oval_schema_version_t over)
+{
+	char pbuf[PATH_MAX + 1];
 
-        /*
-         * Prepare path
-         */
-        plen = strlen (p);
-        flen = strlen (f);
+	if (f == NULL)
+		return 0;
 
-        if (plen + flen + 1 > PATH_MAX)
-                return (-1);
+	size_t plen = strlen(p);
+	size_t flen = strlen(f);
 
-        memcpy (pbuf, p, sizeof (char) * plen);
+	if (plen + flen + 1 > PATH_MAX)
+		return -1;
 
-        if (p[plen - 1] != FILE_SEPARATOR) {
-                pbuf[plen] = FILE_SEPARATOR;
-                ++plen;
-        }
+	memcpy(pbuf, p, plen);
+	if (p[plen - 1] != FILE_SEPARATOR) {
+		pbuf[plen] = FILE_SEPARATOR;
+		++plen;
+	}
+	memcpy(pbuf + plen, f, flen + 1);
 
-        memcpy (pbuf + plen, f, sizeof (char) * flen);
-        pbuf[plen+flen] = '\0';
-	include_filepath = oval_schema_version_cmp(over, OVAL_SCHEMA_VERSION(5.6)) >= 0;
+	if (probe_path_is_blocked(pbuf, ctx->blocked_paths))
+		return 0;
 
-	if (probe_path_is_blocked(pbuf, ctx->blocked_paths)) {
+	const char *filepath = oval_schema_version_cmp(over, OVAL_SCHEMA_VERSION(5.6)) >= 0 ? pbuf : NULL;
+
+	/*
+	 * O_NONBLOCK ensures that open() does not block indefinitely when the
+	 * target is a FIFO (named pipe) with no writer, or another special file
+	 * whose open can block. For regular files O_NONBLOCK has no effect.
+	 */
+	int fd = oval_fts_open_file(ofts, pbuf, O_RDONLY | O_NONBLOCK);
+	if (fd < 0) {
+		int open_errno = errno;
+		char errbuf[__ERRBUF_SIZE] = {0};
+		oscap_strerror_r(open_errno, errbuf, sizeof errbuf - 1);
+
+		SEXP_t *itm = filehash_error_item(filepath, p, f);
+		probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
+				"Can't open \"%s\": %s (errno=%d).", pbuf, errbuf, open_errno);
+		probe_item_collect(ctx, itm);
 		return 0;
 	}
 
-        /*
-         * Open the file
-         *
-         * O_NONBLOCK ensures that open() does not block indefinitely when the
-         * target is a FIFO (named pipe) with no writer, or another special file
-         * whose open can block. For regular files O_NONBLOCK has no effect.
-         */
-	if (prefix == NULL) {
-		fd = open(pbuf, O_RDONLY | O_NONBLOCK);
-	} else {
-		char *path_with_prefix = oscap_path_join(prefix, pbuf);
-		fd = open(path_with_prefix, O_RDONLY | O_NONBLOCK);
-		free(path_with_prefix);
-	}
-
-        if (fd < 0) {
+	/*
+	 * Hash only regular files. Reading special files can block. Check the
+	 * already-opened descriptor to avoid a race between the check and open.
+	 */
+	struct stat st;
+	if (fstat(fd, &st) != 0) {
 		char errbuf[__ERRBUF_SIZE] = {0};
 		oscap_strerror_r(errno, errbuf, sizeof errbuf - 1);
 
-		itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
-				"filepath", OVAL_DATATYPE_STRING, include_filepath ? pbuf : NULL,
-				"path",     OVAL_DATATYPE_STRING, p,
-				"filename", OVAL_DATATYPE_STRING, f,
-				NULL
-				);
+		SEXP_t *itm = filehash_error_item(filepath, p, f);
 		probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
-				"Can't open \"%s\": %s (errno=%d).", pbuf, errbuf, errno);
+				"File \"%s\" status can't be read: %s", pbuf, errbuf);
+		probe_item_collect(ctx, itm);
+		close(fd);
+		return 0;
+	}
+
+	if (!S_ISREG(st.st_mode)) {
+		SEXP_t *itm = filehash_error_item(filepath, p, f);
+		probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
+				"File \"%s\" is not a regular file.", pbuf);
+		probe_item_collect(ctx, itm);
+		close(fd);
+		return 0;
+	}
+
+	uint8_t md5_dst[16];
+	size_t md5_dstlen = sizeof md5_dst;
+	char md5_str[(sizeof md5_dst * 2) + 1];
+
+	uint8_t sha1_dst[20];
+	size_t sha1_dstlen = sizeof sha1_dst;
+	char sha1_str[(sizeof sha1_dst * 2) + 1];
+
+	int digest_result = crapi_mdigest_fd(fd, 2,
+			CRAPI_DIGEST_MD5,  md5_dst,  &md5_dstlen,
+			CRAPI_DIGEST_SHA1, sha1_dst, &sha1_dstlen);
+	close(fd);
+	if (digest_result != 0)
+		return -1;
+
+	md5_str[0] = '\0';
+	sha1_str[0] = '\0';
+	mem2hex(md5_dst,  md5_dstlen,  md5_str,  sizeof md5_str);
+	mem2hex(sha1_dst, sha1_dstlen, sha1_str, sizeof sha1_str);
+
+	SEXP_t *itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
+			"filepath", OVAL_DATATYPE_STRING, filepath,
+			"path",     OVAL_DATATYPE_STRING, p,
+			"filename", OVAL_DATATYPE_STRING, f,
+			"md5",      OVAL_DATATYPE_STRING, md5_str,
+			"sha1",     OVAL_DATATYPE_STRING, sha1_str,
+			NULL);
+
+	if (md5_dstlen == 0 || sha1_dstlen == 0)
 		probe_item_setstatus(itm, SYSCHAR_STATUS_ERROR);
+	if (md5_dstlen == 0)
+		probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
+				"Unable to compute md5 hash value of \"%s\".", pbuf);
+	if (sha1_dstlen == 0)
+		probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
+				"Unable to compute sha1 hash value of \"%s\".", pbuf);
 
-       } else {
-                /*
-                 * Make sure we only try to hash regular files. Hashing a FIFO,
-                 * socket, device or other special file makes no sense and could
-                 * block the read. The type is checked on the already-opened
-                 * descriptor (fstat) to avoid a TOCTOU race with the open().
-                 */
-                struct stat st;
-                if (fstat(fd, &st) != 0) {
-                        char errbuf[__ERRBUF_SIZE] = {0};
-                        oscap_strerror_r(errno, errbuf, sizeof errbuf - 1);
-                        itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
-                                                "filepath", OVAL_DATATYPE_STRING, include_filepath ? pbuf : NULL,
-                                                "path",     OVAL_DATATYPE_STRING, p,
-                                                "filename", OVAL_DATATYPE_STRING, f,
-                                                NULL);
-                        probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
-                                "File \"%s\" status can't be read: %s", pbuf, errbuf);
-                        probe_item_setstatus(itm, SYSCHAR_STATUS_ERROR);
-
-                        probe_item_collect(ctx, itm);
-                        close(fd);
-                        return 0;
-                } else if (!S_ISREG(st.st_mode)) {
-                        itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
-                                                "filepath", OVAL_DATATYPE_STRING, include_filepath ? pbuf : NULL,
-                                                "path",     OVAL_DATATYPE_STRING, p,
-                                                "filename", OVAL_DATATYPE_STRING, f,
-                                                NULL);
-                        probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
-                                "File \"%s\" is not a regular file.", pbuf);
-                        probe_item_setstatus(itm, SYSCHAR_STATUS_ERROR);
-
-                        probe_item_collect(ctx, itm);
-                        close(fd);
-                        return 0;
-                }
-
-                uint8_t md5_dst[16];
-                size_t  md5_dstlen = sizeof md5_dst;
-                char    md5_str[(sizeof md5_dst * 2) + 1];
-
-                uint8_t sha1_dst[20];
-                size_t  sha1_dstlen = sizeof sha1_dst;
-                char    sha1_str[(sizeof sha1_dst * 2) + 1];
-
-                /*
-                 * Compute hash values
-                 */
-                if (crapi_mdigest_fd (fd, 2,
-                                      CRAPI_DIGEST_MD5,  md5_dst,  &md5_dstlen,
-                                      CRAPI_DIGEST_SHA1, sha1_dst, &sha1_dstlen) != 0)
-                {
-                        close (fd);
-                        return (-1);
-                }
-
-                close (fd);
-
-		md5_str[0] = '\0';
-		sha1_str[0] = '\0';
-                mem2hex (md5_dst,  md5_dstlen,  md5_str,  sizeof md5_str);
-                mem2hex (sha1_dst, sha1_dstlen, sha1_str, sizeof sha1_str);
-
-                /*
-                 * Create and add the item
-                 */
-                itm = probe_item_create(OVAL_INDEPENDENT_FILE_HASH, NULL,
-                                        "filepath", OVAL_DATATYPE_STRING, include_filepath ? pbuf : NULL,
-                                        "path",     OVAL_DATATYPE_STRING, p,
-                                        "filename", OVAL_DATATYPE_STRING, f,
-                                        "md5",      OVAL_DATATYPE_STRING, md5_str,
-                                        "sha1",     OVAL_DATATYPE_STRING, sha1_str,
-                                        NULL);
-
-		if (md5_dstlen == 0 || sha1_dstlen == 0)
-			probe_item_setstatus(itm, SYSCHAR_STATUS_ERROR);
-		if (md5_dstlen == 0)
-			probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
-					   "Unable to compute md5 hash value of \"%s\".", pbuf);
-		if (sha1_dstlen == 0)
-			probe_item_add_msg(itm, OVAL_MESSAGE_LEVEL_ERROR,
-					   "Unable to compute sha1 hash value of \"%s\".", pbuf);
-        }
-
-        probe_item_collect(ctx, itm);
-
-        return (0);
+	probe_item_collect(ctx, itm);
+	return 0;
 }
 
 int filehash_probe_offline_mode_supported()
@@ -312,7 +279,7 @@ int filehash_probe_main(probe_ctx *ctx, void *arg)
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
 	if ((ofts = oval_fts_open_prefixed(prefix, path, filename, filepath, behaviors, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			filehash_cb(prefix, ofts_ent->path, ofts_ent->file, ctx, over);
+			filehash_cb(ofts, ofts_ent->path, ofts_ent->file, ctx, over);
 			oval_ftsent_free(ofts_ent);
 		}
 

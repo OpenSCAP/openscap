@@ -48,7 +48,6 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
-#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <limits.h>
 
@@ -59,6 +58,7 @@
 
 #include <selinux/selinux.h>
 #include "selinuxboolean_probe.h"
+#include "common/offline-root.h"
 
 
 /* These definitions and three functions were commandeered from SELinux internals
@@ -69,39 +69,27 @@
 #define SELINUXFS     "selinuxfs"
 #define SELINUX_MAGIC 0xf97cff8c
 
-static int verify_selinuxmnt_prefixed(const char *prefix, const char *mnt)
+static int open_selinuxmnt_prefixed(const char *prefix, const char *mnt)
 {
-	char path[PATH_MAX] = {0};
 	struct statfs sfbuf;
 	int rc;
 
-	if (!prefix)
+	int fd = offline_root_open(prefix, mnt, O_PATH | O_DIRECTORY);
+	if (fd < 0)
 		return -1;
 
-	snprintf(path, PATH_MAX, "%s%s", prefix, mnt);
-
 	do {
-		rc = statfs(path, &sfbuf);
+		rc = fstatfs(fd, &sfbuf);
 	} while (rc < 0 && errno == EINTR);
-	if (rc == 0) {
-		if ((uint32_t)sfbuf.f_type == (uint32_t)SELINUX_MAGIC) {
-			struct statvfs vfsbuf;
-			rc = statvfs(path, &vfsbuf);
-			if (rc == 0) {
-				if (!(vfsbuf.f_flag & ST_RDONLY)) {
-					set_selinuxmnt(path);
-				}
-				return 0;
-			}
-		}
-	}
+	if (rc == 0 && (uint32_t)sfbuf.f_type == (uint32_t)SELINUX_MAGIC)
+		return fd;
 
+	close(fd);
 	return -1;
 }
 
 static int selinuxfs_exists_prefixed(const char *prefix)
 {
-	char path[PATH_MAX] = {0};
 	int exists = 0;
 	FILE *fp = NULL;
 	char *buf = NULL;
@@ -111,8 +99,7 @@ static int selinuxfs_exists_prefixed(const char *prefix)
 	if (!prefix)
 		return 0;
 
-	snprintf(path, PATH_MAX, "%s/proc/filesystems", prefix);
-	fp = fopen(path, "re");
+	fp = offline_root_fopen(prefix, "/proc/filesystems");
 	if (!fp)
 		return 1; /* Fail as if it exists */
 	__fsetlocking(fp, FSETLOCKING_BYCALLER);
@@ -131,23 +118,21 @@ static int selinuxfs_exists_prefixed(const char *prefix)
 	return exists;
 }
 
-static int init_selinuxmnt_prefixed(const char *prefix)
+static int find_selinuxmnt_prefixed(const char *prefix)
 {
-	char path[PATH_MAX] = {0};
 	char *buf = NULL, *p;
 	FILE *fp = NULL;
 	size_t len;
 	ssize_t num;
 	int res = -1;
 
-	if (!prefix)
+	res = open_selinuxmnt_prefixed(prefix, SELINUXMNT);
+	if (res >= 0)
 		return res;
 
-	if (verify_selinuxmnt_prefixed(prefix, SELINUXMNT) == 0)
-		return 0;
-
-	if (verify_selinuxmnt_prefixed(prefix, OLDSELINUXMNT) == 0)
-		return 0;
+	res = open_selinuxmnt_prefixed(prefix, OLDSELINUXMNT);
+	if (res >= 0)
+		return res;
 
 	/* Drop back to detecting it the long way. */
 	if (!selinuxfs_exists_prefixed(prefix))
@@ -155,8 +140,7 @@ static int init_selinuxmnt_prefixed(const char *prefix)
 
 	/* At this point, the usual spot doesn't have an selinuxfs so
 	 * we look around for it */
-	snprintf(path, PATH_MAX, "%s/proc/mounts", prefix);
-	fp = fopen(path, "re");
+	fp = offline_root_fopen(prefix, "/proc/mounts");
 	if (!fp)
 		goto out;
 
@@ -178,7 +162,7 @@ static int init_selinuxmnt_prefixed(const char *prefix)
 
 	/* If we found something, dup it */
 	if (num > 0)
-		res = verify_selinuxmnt_prefixed(prefix, p);
+		res = open_selinuxmnt_prefixed(prefix, p);
 
 out:
 	free(buf);
@@ -241,14 +225,22 @@ int selinuxboolean_probe_main(probe_ctx *ctx, void *arg)
 	}
 
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	if (prefix != NULL) {
-		if (init_selinuxmnt_prefixed(prefix)) {
+	if (prefix != NULL && *prefix != '\0') {
+		int fd = find_selinuxmnt_prefixed(prefix);
+		if (fd < 0) {
 			SEXP_free(name);
 			return PROBE_ESUCCESS;
 		}
+		char fd_path[64];
+		snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+		set_selinuxmnt(fd_path);
+		err = get_selinuxboolean(name, ctx);
+		fini_selinuxmnt();
+		close(fd);
+	} else {
+		err = get_selinuxboolean(name, ctx);
 	}
 
-	err = get_selinuxboolean(name, ctx);
 	SEXP_free(name);
 
 	return err;

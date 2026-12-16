@@ -138,11 +138,11 @@ struct pfdata {
         probe_ctx *ctx;
 };
 
-static int process_file(const char *prefix, const char *path, const char *filename, void *arg, oval_schema_version_t over, struct oscap_list *blocked_paths)
+static int process_file(const OVAL_FTS *ofts, const char *prefix, const char *path, const char *filename, void *arg, oval_schema_version_t over, struct oscap_list *blocked_paths)
 {
 	struct pfdata *pfd = (struct pfdata *) arg;
 	int ret = 0, path_len, filename_len, tmp_fd = -1;
-	char *whole_path = NULL, *whole_path_with_prefix = NULL;
+	char *whole_path = NULL;
 	FILE *fp = NULL;
 	struct stat st;
 	char **substrs = NULL;
@@ -175,8 +175,7 @@ static int process_file(const char *prefix, const char *path, const char *filena
 	if (probe_path_is_blocked(whole_path, blocked_paths)) {
 		goto cleanup;
 	}
-	whole_path_with_prefix = oscap_path_join(prefix, whole_path);
-	tmp_fd = open(whole_path_with_prefix, O_RDONLY | O_NONBLOCK);
+	tmp_fd = oval_fts_open_file(ofts, whole_path, O_RDONLY | O_NONBLOCK);
 	if (tmp_fd == -1) {
 		if (errno != ENOENT && errno != EACCES && errno != ENOTDIR
 		    && errno != ENAMETOOLONG && errno != ELOOP)
@@ -225,7 +224,6 @@ static int process_file(const char *prefix, const char *path, const char *filena
 		free(whole_path);
 	if (re != NULL)
 		oscap_pcre_free(re);
-	free(whole_path_with_prefix);
 
 	return ret;
 }
@@ -299,7 +297,7 @@ int textfilecontent_probe_main(probe_ctx *ctx, void *arg)
 			if (ofts_ent->fts_info == FTS_F
 			    || ofts_ent->fts_info == FTS_SL) {
 				// todo: handle return code
-				process_file(prefix, ofts_ent->path, ofts_ent->file, &pfd, over, ctx->blocked_paths);
+				process_file(ofts, prefix, ofts_ent->path, ofts_ent->file, &pfd, over, ctx->blocked_paths);
 			}
 			oval_ftsent_free(ofts_ent);
 		}

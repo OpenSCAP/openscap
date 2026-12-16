@@ -63,6 +63,8 @@ static void SEAP_CTX_initdefault (SEAP_CTX_t *ctx)
         ctx->recv_timeout = 5;
         ctx->send_timeout = 5;
         ctx->cflags       = 0;
+	ctx->offline_root_fd = -1;
+	ctx->offline_root_error = 0;
 
         return;
 }
@@ -113,7 +115,7 @@ int SEAP_connect(SEAP_CTX_t *ctx)
         }
 	dsc->subtype = ctx->subtype;
 
-	if (sch_queue_connect(dsc) != 0) {
+	if (sch_queue_connect(dsc, ctx->offline_root_fd, ctx->offline_root_error) != 0) {
                 dD("FAIL: errno=%u, %s.", errno, strerror (errno));
                 SEAP_desc_del(ctx->sd_table, sd);
 

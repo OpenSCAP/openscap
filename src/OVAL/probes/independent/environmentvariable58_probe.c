@@ -68,6 +68,7 @@
 #include "probe/entcmp.h"
 #include "common/debug_priv.h"
 #include "environmentvariable58_probe.h"
+#include "common/offline-root.h"
 
 #if defined(OS_FREEBSD)
 static int read_environment(SEXP_t *pid_ent, SEXP_t *name_ent, probe_ctx *ctx)
@@ -291,8 +292,12 @@ static int read_environment(SEXP_t *pid_ent, SEXP_t *name_ent, probe_ctx *ctx)
 	}
 
 	const char *prefix = getenv("OSCAP_PROBE_ROOT");
+#ifdef __linux__
+	d = offline_root_opendir(prefix, "/proc");
+#else
 	snprintf(path, PATH_MAX, "%s/proc", prefix ? prefix : "");
 	d = opendir(path);
+#endif
 	if (d == NULL) {
 		dE("Can't read %s/proc: errno=%d, %s.", prefix ? prefix : "", errno, strerror(errno));
 		return PROBE_EACCESS;
@@ -318,8 +323,14 @@ static int read_environment(SEXP_t *pid_ent, SEXP_t *name_ent, probe_ctx *ctx)
 		}
 		SEXP_free(pid_sexp);
 
+#ifdef __linux__
+		snprintf(path, PATH_MAX, "/proc/%d/environ", pid);
+		fd = offline_root_open(prefix, path, O_RDONLY | O_NONBLOCK);
+#else
 		snprintf(path, PATH_MAX, "%s/proc/%d/environ", prefix ? prefix : "", pid);
-		if ((fd = open(path, O_RDONLY)) == -1) {
+		fd = open(path, O_RDONLY);
+#endif
+		if (fd == -1) {
 			dE("Can't open \"%s\": errno=%d, %s.", path, errno, strerror (errno));
 			item = probe_item_create(
 					OVAL_INDEPENDENT_ENVIRONMENT_VARIABLE58, NULL,
