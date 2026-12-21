@@ -6,6 +6,7 @@
 
 #include <selinux/context.h>
 
+#include "common/debug_priv.h"
 #include "common/offline-root.h"
 
 static inline context_t offline_process_context(const char *prefix, int pid)
@@ -34,8 +35,12 @@ static inline context_t offline_process_context(const char *prefix, int pid)
 	label[length] = '\0';
 
 	context_t context = context_new(label);
-	if (context != NULL && (!*context_user_get(context) || !*context_role_get(context) ||
-	    !*context_type_get(context))) {
+	if (context == NULL) {
+		dD("Can't parse offline SELinux context for process %d", pid);
+		return NULL;
+	}
+	if (!*context_user_get(context) || !*context_role_get(context) ||
+	    !*context_type_get(context)) {
 		context_free(context);
 		return NULL;
 	}
