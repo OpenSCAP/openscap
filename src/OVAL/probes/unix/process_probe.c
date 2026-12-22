@@ -360,6 +360,7 @@ int process_probe_main(probe_ctx *ctx, void *arg)
 #elif defined (OS_SOLARIS)
 
 #include <procfs.h>
+#include <sys/mkdev.h>
 #include <unistd.h>
 
 static char *convert_time(time_t t, char *tbuf, int tb_size)
@@ -390,14 +391,12 @@ static int read_process(SEXP_t *cmd_ent, probe_ctx *ctx)
 	if (d == NULL)
 		return err;
 
-	psinfo_t *psinfo;
-
 	// Scan the directories
 	while (( ent = readdir(d) )) {
-		int fd, len;
-		char buf[336];
+		int fd;
+		char path[32];
 		int pid;
-		unsigned sched_policy;
+		psinfo_t psinfo;
 		SEXP_t *cmd_sexp;
 
 
@@ -410,43 +409,35 @@ static int read_process(SEXP_t *cmd_ent, probe_ctx *ctx)
 			continue;
 
 		// Parse up the stat file for the proc
-		snprintf(buf, 32, "/proc/%d/psinfo", pid);
-		fd = open(buf, O_RDONLY, 0);
+		snprintf(path, sizeof(path), "/proc/%d/psinfo", pid);
+		fd = open(path, O_RDONLY, 0);
 		if (fd < 0)
 			continue;
-		len = read(fd, buf, sizeof buf);
+		ssize_t len = read(fd, &psinfo, sizeof(psinfo));
 		close(fd);
-		if (len < 336)
+		if (len != sizeof(psinfo))
 			continue;
 
-		// The psinfo file contains a psinfo struct; this typecast gets us the struct directly
-		psinfo = (psinfo_t *) buf;
-
-
 		err = 0; // If we get this far, no permission problems
-		dI("Have command: %s", psinfo->pr_fname);
-		cmd_sexp = SEXP_string_newf("%s", psinfo->pr_fname);
+		dI("Have command: %s", psinfo.pr_fname);
+		cmd_sexp = SEXP_string_newf("%s", psinfo.pr_fname);
 		if (probe_entobj_cmp(cmd_ent, cmd_sexp) == OVAL_RESULT_TRUE) {
 			struct result_info r;
-			char tbuf[32], sbuf[32];
-			int tday,tyear;
-			time_t s_time;
-			struct tm *proc, *now;
+			char tbuf[32], sbuf[32], tty[32];
+			char scheduling_class[PRCLSZ + 1];
+			struct tm now, start;
+			time_t current_time = time(NULL);
 			const char *fmt;
-			int fixfmt_year;
 
-			r.scheduling_class = malloc(PRCLSZ);
-			strncpy(r.scheduling_class, (psinfo->pr_lwp).pr_clname, PRCLSZ);
+			if (localtime_r(&current_time, &now) == NULL ||
+			    localtime_r(&psinfo.pr_start.tv_sec, &start) == NULL) {
+				SEXP_free(cmd_sexp);
+				continue;
+			}
 
-			// Get the start time
-			s_time = time(NULL);
-			now = localtime_r(&s_time, &result);
-			tyear = now->tm_year;
-			tday = now->tm_yday;
-
-			// Get current time
-			s_time = psinfo->pr_start.tv_sec;
-			proc = localtime_r(&s_time, &result);
+			snprintf(scheduling_class, sizeof(scheduling_class), "%.*s",
+			         PRCLSZ, psinfo.pr_lwp.pr_clname);
+			r.scheduling_class = scheduling_class;
 
 			// Select format based on how long we've been running
 			//
@@ -455,21 +446,27 @@ static int read_process(SEXP_t *cmd_ent, probe_ctx *ctx)
 			// the same day the process started or formatted as MMM_DD (Ex.: Feb_5)
 			// if process started the previous day or further in the past."
 			//
-			if (tday != proc->tm_yday || tyear != proc->tm_year)
+			if (now.tm_yday != start.tm_yday || now.tm_year != start.tm_year)
 				fmt = "%b_%d";
 			else
 				fmt = "%H:%M:%S";
-			strftime(sbuf, sizeof(sbuf), fmt, proc);
+			strftime(sbuf, sizeof(sbuf), fmt, &start);
 
-			r.command = psinfo->pr_fname;
-			r.exec_time = convert_time(psinfo->pr_time.tv_sec, tbuf, sizeof(tbuf));
-			r.pid = psinfo->pr_pid;
-			r.ppid = psinfo->pr_ppid;
-			r.priority = (psinfo->pr_lwp).pr_pri;
-			r.ruid = psinfo->pr_uid;
+			r.command = psinfo.pr_fname;
+			r.exec_time = convert_time(psinfo.pr_time.tv_sec, tbuf, sizeof(tbuf));
+			r.pid = psinfo.pr_pid;
+			r.ppid = psinfo.pr_ppid;
+			r.priority = (psinfo.pr_lwp).pr_pri;
+			r.ruid = psinfo.pr_uid;
 			r.start_time = sbuf;
-			r.tty = oscap_sprintf("%s", psinfo->pr_ttydev);
-			r.user_id = psinfo->pr_euid;
+			if (psinfo.pr_ttydev == PRNODEV)
+				r.tty = "?";
+			else {
+				snprintf(tty, sizeof(tty), "%u:%u", (unsigned)major(psinfo.pr_ttydev),
+				         (unsigned)minor(psinfo.pr_ttydev));
+				r.tty = tty;
+			}
+			r.user_id = psinfo.pr_euid;
 			report_finding(&r, ctx);
 		}
 		SEXP_free(cmd_sexp);
