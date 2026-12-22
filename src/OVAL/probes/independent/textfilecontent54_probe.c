@@ -120,13 +120,13 @@ struct pfdata {
 	oscap_pcre_t *compiled_regex;
 };
 
-static int process_file(const char *prefix, const char *path, const char *file, struct pfdata *pfd, oval_schema_version_t over, struct oscap_list *blocked_paths)
+static int process_file(const OVAL_FTS *ofts, const char *prefix, const char *path, const char *file, struct pfdata *pfd, oval_schema_version_t over, struct oscap_list *blocked_paths)
 {
 	int ret = 0, path_len, file_len, cur_inst = 0, fd = -1, substr_cnt,
 		buf_size = 0, buf_used = 0, ofs = 0, buf_inc = 4096, instance_count = 0,
 		want_instance = 1, negative_instance_value = 0;
 	char **substrs = NULL;
-	char *whole_path = NULL, *whole_path_with_prefix = NULL, *buf = NULL;
+	char *whole_path = NULL, *buf = NULL;
 	SEXP_t *next_inst = NULL, *items = SEXP_list_new(NULL), *instance_value_list = NULL,
 		*instance_value = NULL;
 	struct stat st;
@@ -151,8 +151,7 @@ static int process_file(const char *prefix, const char *path, const char *file, 
 	if (probe_path_is_blocked(whole_path, blocked_paths)) {
 		goto cleanup;
 	}
-	whole_path_with_prefix = oscap_path_join(prefix, whole_path);
-	fd = open(whole_path_with_prefix, O_RDONLY | O_NONBLOCK);
+	fd = oval_fts_open_file(ofts, whole_path, O_RDONLY | O_NONBLOCK);
 	if (fd == -1) {
 		if (errno == ENOENT || errno == EACCES || errno == ENOTDIR
 		    || errno == ENAMETOOLONG || errno == ELOOP)
@@ -285,7 +284,6 @@ static int process_file(const char *prefix, const char *path, const char *file, 
 	free(buf);
 	if (whole_path != NULL)
 		free(whole_path);
-	free(whole_path_with_prefix);
 	/* Free the accumulator list. Collected items are owned by the probe
 	 * result object; this releases the list's own references (and frees any
 	 * items that were created but not collected). */
@@ -392,7 +390,7 @@ int textfilecontent54_probe_main(probe_ctx *ctx, void *arg)
 			if (ofts_ent->fts_info == FTS_F
 			    || ofts_ent->fts_info == FTS_SL) {
 				// todo: handle return code
-				process_file(prefix, ofts_ent->path, ofts_ent->file, &pfd, over, ctx->blocked_paths);
+				process_file(ofts, prefix, ofts_ent->path, ofts_ent->file, &pfd, over, ctx->blocked_paths);
 			}
 			oval_ftsent_free(ofts_ent);
 		}

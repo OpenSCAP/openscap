@@ -1,0 +1,36 @@
+<?xml version="1.0"?>
+<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+    xmlns:oval="http://oval.mitre.org/XMLSchema/oval-common-5"
+    xmlns:linux="http://oval.mitre.org/XMLSchema/oval-definitions-5#linux">
+  <generator>
+    <oval:schema_version>5.11</oval:schema_version>
+    <oval:timestamp>2026-12-15T00:00:00Z</oval:timestamp>
+  </generator>
+  <definitions>
+    <definition id="oval:test:def:1" version="1" class="compliance">
+      <metadata>
+        <title>SELinux domains from offline process data</title>
+        <description>Check the domain of PID 1 in the scan root.</description>
+      </metadata>
+      <criteria>
+        <criterion test_ref="oval:test:tst:1"/>
+      </criteria>
+    </definition>
+  </definitions>
+  <tests>
+    <linux:selinuxsecuritycontext_test id="oval:test:tst:1" version="1" check="all" comment="Offline process domain">
+      <linux:object object_ref="oval:test:obj:1"/>
+      <linux:state state_ref="oval:test:ste:1"/>
+    </linux:selinuxsecuritycontext_test>
+  </tests>
+  <objects>
+    <linux:selinuxsecuritycontext_object id="oval:test:obj:1" version="1">
+      <linux:pid datatype="int">1</linux:pid>
+    </linux:selinuxsecuritycontext_object>
+  </objects>
+  <states>
+    <linux:selinuxsecuritycontext_state id="oval:test:ste:1" version="1">
+      <linux:type>offline_init_t</linux:type>
+    </linux:selinuxsecuritycontext_state>
+  </states>
+</oval_definitions>

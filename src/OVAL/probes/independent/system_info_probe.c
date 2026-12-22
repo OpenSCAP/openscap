@@ -83,6 +83,7 @@
 #include <errno.h>
 #include <limits.h>
 #include "system_info_probe.h"
+#include "common/offline-root.h"
 #include "oscap_helpers.h"
 
 #define _REGEX_RES_VECSIZE     12
@@ -512,7 +513,11 @@ static char *_get_os_release(const char *oscap_probe_root)
 	char os_release_data[MAX_BUFFER_SIZE+1];
 	char *ret = NULL;
 
+#ifdef __linux__
+	FILE *fp = offline_root_fopen(oscap_probe_root, "/etc/os-release");
+#else
 	FILE *fp = oscap_fopen_with_prefix(oscap_probe_root, "/etc/os-release");
+#endif
 	if (fp == NULL)
 		goto fail;
 
@@ -601,7 +606,11 @@ static char *_offline_get_hname(const char *oscap_probe_root)
 	char *ret = NULL;
 	int rc;
 
+#ifdef __linux__
+	fp = offline_root_fopen(oscap_probe_root, "/etc/hostname");
+#else
 	fp = oscap_fopen_with_prefix(oscap_probe_root, "/etc/hostname");
+#endif
 
 	if (fp == NULL)
 		goto fail;

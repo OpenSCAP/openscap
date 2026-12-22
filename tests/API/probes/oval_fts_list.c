@@ -219,7 +219,7 @@ int main(int argc, char *argv[])
 		"filepath=%p\n"
 		"behaviors=%p\n", path, filename, filepath, behaviors);
 
-	ofts = oval_fts_open_prefixed(NULL, path, filename, filepath, behaviors, result);
+	ofts = oval_fts_open_prefixed(getenv("OVAL_FTS_TEST_ROOT"), path, filename, filepath, behaviors, result);
 
 	if (ofts != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
@@ -230,10 +230,13 @@ int main(int argc, char *argv[])
 		oval_fts_close(ofts);
 	}
 
+	if (probe_cobj_get_flag(result) == SYSCHAR_FLAG_ERROR)
+		ret = 2;
+
 	SEXP_free(path);
 	SEXP_free(filename);
 	SEXP_free(filepath);
 	SEXP_free(behaviors);
 
-	return 0;
+	return ret;
 }

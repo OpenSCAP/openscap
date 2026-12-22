@@ -85,6 +85,8 @@ typedef struct {
 
 	int real_root_fd;
 	int real_cwd_fd;
+	int offline_root_fd;
+	int offline_root_error;
 } probe_t;
 
 struct probe_ctx {

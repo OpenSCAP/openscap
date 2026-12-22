@@ -59,6 +59,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <limits.h>
 #ifdef HAVE_STDIO_EXT_H
 # include <stdio_ext.h>
@@ -105,7 +106,12 @@ extern char const *_cap_names[];
 #include <ctype.h>
 #include "common/oscap_buffer.h"
 #include "process58_probe.h"
+#include "common/offline-root.h"
 #include "oscap_helpers.h"
+
+#if defined(OS_LINUX) && defined(SELINUX_FOUND)
+#include "offline-process-context.h"
+#endif
 
 #define CHUNK_SIZE 1024
 
@@ -128,9 +134,12 @@ struct result_info {
 	int session_id;
 };
 
-static void report_finding(struct result_info *res, probe_ctx *ctx)
+static void report_finding(struct result_info *res, probe_ctx *ctx, bool offline)
 {
         SEXP_t *item;
+	char *empty_capabilities[] = { "", NULL };
+	const bool capabilities_unavailable = offline && res->posix_capability == NULL;
+	const bool capabilities_empty = offline && res->posix_capability != NULL && res->posix_capability[0] == NULL;
 
         item = probe_item_create(OVAL_UNIX_PROCESS58, NULL,
                                  "command_line", OVAL_DATATYPE_STRING, res->command_line,
@@ -139,16 +148,28 @@ static void report_finding(struct result_info *res, probe_ctx *ctx)
                                  "ppid",         OVAL_DATATYPE_INTEGER, (int64_t)res->ppid,
                                  "priority",     OVAL_DATATYPE_INTEGER, (int64_t)res->priority,
 				 "ruid",         OVAL_DATATYPE_INTEGER, (int64_t) res->ruid,
-                                 "scheduling_class", OVAL_DATATYPE_STRING, res->scheduling_class,
+                                 "scheduling_class", OVAL_DATATYPE_STRING, offline && !res->scheduling_class ? "" : res->scheduling_class,
                                  "start_time",   OVAL_DATATYPE_STRING, res->start_time,
-                                 "tty",          OVAL_DATATYPE_STRING, res->tty,
+                                 "tty",          OVAL_DATATYPE_STRING, offline && !res->tty ? "" : res->tty,
                                  "user_id",      OVAL_DATATYPE_INTEGER, (int64_t)res->user_id,
                                  "exec_shield",  OVAL_DATATYPE_BOOLEAN, (bool)res->exec_shield,
                                  "loginuid",     OVAL_DATATYPE_INTEGER, (int64_t)res->loginuid,
-				 "posix_capability", OVAL_DATATYPE_STRING_M, res->posix_capability,
-				 "selinux_domain_label", OVAL_DATATYPE_STRING, res->selinux_domain_label,
+				 "posix_capability", OVAL_DATATYPE_STRING_M, capabilities_unavailable || capabilities_empty ? empty_capabilities : res->posix_capability,
+				 "selinux_domain_label", OVAL_DATATYPE_STRING, offline && !res->selinux_domain_label ? "" : res->selinux_domain_label,
                                  "session_id", OVAL_DATATYPE_INTEGER, (int64_t)res->session_id,
                                  NULL);
+
+	if (offline) {
+		if (res->scheduling_class == NULL)
+			probe_itement_setstatus(item, "scheduling_class", 1, SYSCHAR_STATUS_NOT_COLLECTED);
+		if (res->tty == NULL)
+			probe_itement_setstatus(item, "tty", 1, SYSCHAR_STATUS_NOT_COLLECTED);
+		if (capabilities_unavailable || capabilities_empty)
+			probe_itement_setstatus(item, "posix_capability", 1,
+				capabilities_empty ? SYSCHAR_STATUS_DOES_NOT_EXIST : SYSCHAR_STATUS_NOT_COLLECTED);
+		if (res->selinux_domain_label == NULL)
+			probe_itement_setstatus(item, "selinux_domain_label", 1, SYSCHAR_STATUS_NOT_COLLECTED);
+	}
 
         probe_item_collect(ctx, item);
 }
@@ -157,16 +178,14 @@ static void report_finding(struct result_info *res, probe_ctx *ctx)
 
 static unsigned long ticks, boot;
 
-static void get_boot_time(void)
+static void get_boot_time(const char *prefix)
 {
 	char buf[PATH_MAX];
 	FILE *sf;
 	int line;
 
 	boot = 0;
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, sizeof(buf), "%s/proc/stat", prefix ? prefix : "");
-	sf = fopen(buf, "rt");
+	sf = offline_root_fopen(prefix, "/proc/stat");
 	if (sf == NULL)
 		return;
 
@@ -185,37 +204,47 @@ static void get_boot_time(void)
 	fclose(sf);
 }
 
-static int get_uids(int pid, struct result_info *r)
+static bool parse_cap_eff(const char *value, uint64_t *cap_eff)
+{
+	value += strspn(value, " \t");
+	size_t digits = strspn(value, "0123456789abcdefABCDEF");
+	const char *end = value + digits;
+	if (digits == 0 || digits > 16 || end[strspn(end, " \t\r\n")] != '\0')
+		return false;
+
+	*cap_eff = strtoumax(value, NULL, 16);
+	return true;
+}
+
+static bool get_process_status(const char *prefix, int pid, struct result_info *r,
+		uint64_t *cap_eff)
 {
 	char buf[PATH_MAX];
 	FILE *sf;
+	bool have_cap_eff = false;
 
 	r->ruid = -1;
 	r->user_id = -1;
 	r->loginuid = -1;
 
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-
-	snprintf(buf, sizeof(buf), "%s/proc/%d/status", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/status", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
-		int line = 0;
 		__fsetlocking(sf, FSETLOCKING_BYCALLER);
 		while (fgets(buf, sizeof(buf), sf)) {
-			if (line == 0) {
-				line++;
-				continue;
-			}
-			if (memcmp(buf, "Uid:", 4) == 0) {
+			if (strncmp(buf, "Uid:", 4) == 0) {
 				sscanf(buf, "Uid: %d %d", &r->ruid, &r->user_id);
-				break;
+				if (cap_eff == NULL)
+					break;
+			} else if (cap_eff != NULL && strncmp(buf, "CapEff:", 7) == 0) {
+				have_cap_eff = parse_cap_eff(buf + 7, cap_eff);
 			}
 		}
 		fclose(sf);
 	}
 
-	snprintf(buf, sizeof(buf), "%s/proc/%d/loginuid", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/loginuid", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
 		if (fscanf(sf, "%u", &r->loginuid) < 1) {
 			dW("fscanf failed from %s", buf);
@@ -223,7 +252,7 @@ static int get_uids(int pid, struct result_info *r)
 		fclose(sf);
 	}
 
-	return 0;
+	return have_cap_eff;
 }
 
 static char *convert_time(unsigned long long t, char *tbuf, int tb_size)
@@ -277,6 +306,46 @@ static char *get_selinux_label(int pid) {
 	return NULL;
 }
 #endif /* SELINUX_FOUND */
+
+static char *get_offline_selinux_label(const char *prefix, int pid)
+{
+#ifdef SELINUX_FOUND
+	context_t context = offline_process_context(prefix, pid);
+	if (context != NULL) {
+		char *label = strdup(context_type_get(context));
+		context_free(context);
+		return label;
+	}
+#endif
+	return NULL;
+}
+
+static char **get_offline_posix_capabilities(uint64_t cap_eff, int max_cap_id)
+{
+#ifdef CAP_FOUND
+	char **names = calloc(max_cap_id + 2, sizeof(*names));
+	if (names == NULL)
+		return NULL;
+
+	size_t count = 0;
+	for (const struct oscap_string_map *cap = CapabilityType;
+	     cap->string != NULL && cap->value <= max_cap_id; ++cap) {
+		if (!(cap_eff & (UINT64_C(1) << cap->value)))
+			continue;
+		names[count] = strdup(cap->string);
+		if (names[count] == NULL) {
+			while (count > 0)
+				free(names[--count]);
+			free(names);
+			return NULL;
+		}
+		++count;
+	}
+	return names;
+#else
+	return NULL;
+#endif
+}
 
 static char **get_posix_capability(int pid, int max_cap_id) {
 #ifdef CAP_FOUND
@@ -359,7 +428,7 @@ exit:
 
 /* get exec shield status according to http://people.redhat.com/sgrubb/files/lsexec
  * return value: -1 - not detected, 0 - disabled, 1 - enabled */
-static int get_exec_shield_status(int pid) {
+static int get_exec_shield_status(const char *prefix, int pid) {
 	char buf[PATH_MAX];
 	FILE *sf;
 	long unsigned low, high, inode;
@@ -368,9 +437,8 @@ static int get_exec_shield_status(int pid) {
 	char perm[8], trim;
 	int ret = -1, read_items;
 
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, sizeof(buf), "%s/proc/%d/maps", prefix ? prefix : "", pid);
-	sf = fopen(buf, "rt");
+	snprintf(buf, sizeof(buf), "/proc/%d/maps", pid);
+	sf = offline_root_fopen(prefix, buf);
 	if (sf) {
 		while (fgets(buf, sizeof(buf), sf)) {
 			read_items = sscanf(
@@ -399,9 +467,9 @@ static int get_exec_shield_status(int pid) {
  * @param buffer output buffer with non-zero size
  * @return ps-like command info or NULL
  */
-static inline bool get_process_cmdline(const char* filepath, struct oscap_buffer* const buffer){
+static inline bool get_process_cmdline(const char *prefix, const char* filepath, struct oscap_buffer* const buffer){
 
-	int fd = open(filepath, O_RDONLY, 0);
+	int fd = offline_root_open(prefix, filepath, O_RDONLY | O_NONBLOCK);
 
 	if (fd < 0) {
 		return false;
@@ -470,6 +538,52 @@ static inline char *make_defunc_str(char* const cmd_buffer){
 	return cmd_buffer;
 }
 
+static const char *scheduling_class(int policy)
+{
+	switch (policy) {
+	case SCHED_OTHER:
+		return "TS";
+	case SCHED_BATCH:
+		return "B";
+#ifdef SCHED_IDLE
+	case SCHED_IDLE:
+		return "#5";
+#endif
+	case SCHED_FIFO:
+		return "FF";
+	case SCHED_RR:
+		return "RR";
+	default:
+		return "?";
+	}
+}
+
+/* tail starts after field 22 (starttime) of /proc/<pid>/stat. */
+static const char *offline_scheduling_class(const char *tail)
+{
+	if (*tail != ' ' && *tail != '\t')
+		return NULL;
+
+	for (int field = 23; field <= 40; ++field) {
+		tail += strspn(tail, " \t");
+		size_t length = strcspn(tail, " \t\n");
+		if (length == 0)
+			return NULL;
+		tail += length;
+	}
+	tail += strspn(tail, " \t");
+	if (*tail < '0' || *tail > '9')
+		return NULL;
+
+	char *end;
+	errno = 0;
+	unsigned long policy = strtoul(tail, &end, 10);
+	if (errno != 0 || policy > INT_MAX || (*end != '\0' && !isspace((unsigned char)*end)))
+		return NULL;
+
+	return scheduling_class(policy);
+}
+
 static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 {
 	char buf[PATH_MAX];
@@ -479,16 +593,16 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 	oval_schema_version_t oval_version;
 	struct tm result;
 
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf(buf, PATH_MAX, "%s/proc", prefix ? prefix : "");
-	d = opendir(buf);
+	const bool offline = ctx->offline_mode == PROBE_OFFLINE_OWN;
+	const char *prefix = offline ? getenv("OSCAP_PROBE_ROOT") : NULL;
+	d = offline_root_opendir(prefix, "/proc");
 	if (d == NULL) {
-		return prefix ? PROBE_ESUCCESS : PROBE_EACCESS;
+		return offline ? PROBE_ESUCCESS : PROBE_EACCESS;
 	}
 
 	// Get the time tick hertz
 	ticks = (unsigned long)sysconf(_SC_CLK_TCK);
-	get_boot_time();
+	get_boot_time(prefix);
 
 	oval_version = probe_obj_get_platform_schema_version(probe_ctx_getobject(ctx));
 	if (oval_schema_version_cmp(oval_version, OVAL_SCHEMA_VERSION(5.11)) < 0) {
@@ -505,10 +619,10 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 	// Scan the directories
 	bool any_pid_dir_found = false;
 	while (( ent = readdir(d) )) {
-		int fd, len;
+		int fd, len, stat_offset;
 		char *tmp, state, tty_dev[128];
 		int pid, ppid, pgrp, session, tty_nr, tpgid;
-		unsigned flags, sched_policy;
+		unsigned flags;
 		unsigned long minflt, cminflt, majflt, cmajflt, uutime, ustime;
 		long cutime, cstime, priority, cnice, nthreads, itrealvalue;
 		unsigned long long start;
@@ -523,8 +637,8 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 			continue;
 
 		// Parse up the stat file for the proc
-		snprintf(buf, PATH_MAX, "%s/proc/%d/stat", prefix ? prefix : "", pid);
-		fd = open(buf, O_RDONLY, 0);
+		snprintf(buf, PATH_MAX, "/proc/%d/stat", pid);
+		fd = offline_root_open(prefix, buf, O_RDONLY | O_NONBLOCK);
 		if (fd < 0)
 			continue;
 		len = read(fd, buf, sizeof buf - 1);
@@ -539,26 +653,28 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 			continue;
 		memset(cmd_buffer + 1, 0, sizeof(cmd_buffer)-1); // clear cmd after starting '['
 		sscanf(buf, "%d (%15c", &ppid, cmd_buffer + 1);
-		sscanf(tmp+2,	"%c %d %d %d %d %d "
+		if (tmp[1] != ' ' || sscanf(tmp + 2, "%c %d %d %d %d %d "
 				"%u %lu %lu %lu %lu "
 				"%lu %lu %lu %ld %ld "
-				"%ld %ld %ld %llu",
+				"%ld %ld %ld %llu%n",
 			&state, &ppid, &pgrp, &session, &tty_nr, &tpgid,
 			&flags, &minflt, &cminflt, &majflt, &cmajflt,
 			&uutime, &ustime, &cutime, &cstime, &priority,
-			&cnice, &nthreads, &itrealvalue, &start
-		);
+			&cnice, &nthreads, &itrealvalue, &start, &stat_offset
+		) != 20)
+			continue;
 
 		// Skip kthreads
 		if (ppid == 2)
 			continue;
 
+		const char *target_scheduling_class = offline ? offline_scheduling_class(tmp + 2 + stat_offset) : NULL;
 		const char* cmd;
 		if (state == 'Z') { // zombie
 			cmd = make_defunc_str(cmd_buffer);
 		} else {
-			snprintf(buf, PATH_MAX, "%s/proc/%d/cmdline", prefix ? prefix : "", pid);
-			if (get_process_cmdline(buf, cmdline_buffer)) {
+			snprintf(buf, PATH_MAX, "/proc/%d/cmdline", pid);
+			if (get_process_cmdline(prefix, buf, cmdline_buffer)) {
 				cmd = oscap_buffer_get_raw(cmdline_buffer); // use full cmdline
 			} else {
 				cmd = cmd_buffer + 1;
@@ -579,30 +695,7 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 			struct tm *proc, *now;
 			const char *fmt;
 
-			// Now get scheduler policy
-			sched_policy = sched_getscheduler(pid);
-			switch (sched_policy) {
-				case SCHED_OTHER:
-					r.scheduling_class = "TS";
-					break;
-				case SCHED_BATCH:
-					r.scheduling_class = "B";
-					break;
-#ifdef SCHED_IDLE
-				case SCHED_IDLE:
-					r.scheduling_class = "#5";
-					break;
-#endif
-				case SCHED_FIFO:
-					r.scheduling_class = "FF";
-					break;
-				case SCHED_RR:
-					r.scheduling_class = "RR";
-					break;
-				default:
-					r.scheduling_class = "?";
-					break;
-			}
+			r.scheduling_class = offline ? target_scheduling_class : scheduling_class(sched_getscheduler(pid));
 
 			// Calculate the start time
 			s_time = time(NULL);
@@ -632,21 +725,29 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 			r.priority = priority;
 			r.start_time = sbuf;
 
-			dev_to_tty(tty_dev, sizeof(tty_dev), (dev_t) tty_nr, pid, ABBREV_DEV);
-			r.tty = tty_dev;
+			if (offline) {
+				r.tty = tty_nr == 0 ? "?" : NULL;
+			} else {
+				dev_to_tty(tty_dev, sizeof(tty_dev), (dev_t) tty_nr, pid, ABBREV_DEV);
+				r.tty = tty_dev;
+			}
 
-			r.exec_shield = (get_exec_shield_status(pid) > 0);
+			r.exec_shield = (get_exec_shield_status(prefix, pid) > 0);
+			if (offline) {
+				uint64_t cap_eff;
+				bool have_cap_eff = get_process_status(prefix, pid, &r, &cap_eff);
+				posix_capabilities = have_cap_eff ? get_offline_posix_capabilities(cap_eff, max_cap_id) : NULL;
+				selinux_domain_label = get_offline_selinux_label(prefix, pid);
+			} else {
+				get_process_status(prefix, pid, &r, NULL);
+				posix_capabilities = get_posix_capability(pid, max_cap_id);
+				selinux_domain_label = get_selinux_label(pid);
+			}
 
-			selinux_domain_label = get_selinux_label(pid);
 			r.selinux_domain_label = selinux_domain_label;
-
-			posix_capabilities = get_posix_capability(pid, max_cap_id);
 			r.posix_capability = posix_capabilities;
-
 			r.session_id = session;
-
-			get_uids(pid, &r);
-			report_finding(&r, ctx);
+			report_finding(&r, ctx, offline);
 
 			if (selinux_domain_label != NULL)
 				free(selinux_domain_label);
@@ -665,11 +766,11 @@ static int read_process(SEXP_t *cmd_ent, SEXP_t *pid_ent, probe_ctx *ctx)
 	oscap_buffer_free(cmdline_buffer);
 
 	if (!any_pid_dir_found) {
-		dW("No data about processes could be read from '%s'.", buf);
+		dW("No data about processes could be read from '%s/proc'.", prefix ? prefix : "");
 	}
 	// In offline mode, empty /proc might be a normal situation and doesn't
 	// have to mean permissions problems
-	if (prefix)
+	if (offline)
 		return PROBE_ESUCCESS;
 	else
 		return any_pid_dir_found ? PROBE_ESUCCESS : PROBE_EACCESS;
@@ -816,7 +917,7 @@ static int read_process(SEXP_t *cmd_ent, probe_ctx *ctx)
 			r.start_time = sbuf;
 			r.tty = oscap_sprintf("%s", psinfo->pr_ttydev);
 			r.user_id = psinfo->pr_euid;
-			report_finding(&r, ctx);
+			report_finding(&r, ctx, false);
 		}
 		SEXP_free(cmd_sexp);
 	}

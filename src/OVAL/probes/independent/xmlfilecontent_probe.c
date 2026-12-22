@@ -71,6 +71,8 @@
 #include <probe/probe.h>
 #include <probe/option.h>
 #include <oval_fts.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <common/debug_priv.h>
 #include "xmlfilecontent_probe.h"
 
@@ -142,115 +144,46 @@ static xmlDocPtr strip_ns(xmlDocPtr doc)
 	return result;
 }
 
-static int process_file(const char *prefix, const char *path, const char *filename, struct pfdata *pfd, struct oscap_list *blocked_paths)
+static xmlDoc *parse_xml_file(const OVAL_FTS *ofts, const char *prefix, const char *whole_path,
+			      struct oscap_list *blocked_paths, bool *blocked)
 {
-	int ret = 0, path_len, filename_len;
-	char *whole_path = NULL;
-	xmlDoc *doc = NULL;
-	xmlDoc *doc_no_ns = NULL;
-	xmlXPathContext *xpath_ctx = NULL;
-	xmlXPathObject *xpath_obj = NULL;
-	SEXP_t *item = NULL;
-        SEXP_t *r0;
-        char filepath[PATH_MAX+1];
+	*blocked = false;
+#ifdef __linux__
+	if (ofts->root_fd >= 0) {
+		int fd = oval_fts_open_file(ofts, whole_path, O_RDONLY | O_NONBLOCK);
+		if (fd < 0)
+			return NULL;
 
-	if (filename == NULL)
-		goto cleanup;
-
-	path_len     = strlen(path);
-	filename_len = strlen(filename);
-	whole_path   = malloc(sizeof (char) * (path_len + filename_len + 2));
-
-	memcpy (whole_path, path, sizeof (char) * path_len);
-
-	if (whole_path[path_len - 1] != FILE_SEPARATOR) {
-		whole_path[path_len] = FILE_SEPARATOR;
-		++path_len;
+		*blocked = probe_fd_path_is_blocked(fd, prefix, blocked_paths);
+		xmlDoc *doc = NULL;
+		struct stat st;
+		if (!*blocked && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+			int options = XML_PARSE_NONET;
+#if LIBXML_VERSION >= 21300
+			options |= XML_PARSE_NO_XXE;
+#endif
+			doc = xmlReadFd(fd, NULL, NULL, options);
+		}
+		close(fd);
+		return doc;
 	}
+#else
+	(void)ofts;
+	(void)blocked_paths;
+#endif
+	if (prefix == NULL)
+		return xmlParseFile(whole_path);
 
-	memcpy(whole_path + path_len, filename, filename_len + 1);
+	char *path_with_prefix = oscap_path_join(prefix, whole_path);
+	xmlDoc *doc = xmlParseFile(path_with_prefix);
+	free(path_with_prefix);
+	return doc;
+}
 
-	if (probe_path_is_blocked(whole_path, blocked_paths)) {
-		goto cleanup;
-	}
-
-	if (prefix == NULL) {
-		doc = xmlParseFile(whole_path);
-	} else {
-		char *path_with_prefix = oscap_path_join(prefix, whole_path);
-		doc = xmlParseFile(path_with_prefix);
-		free(path_with_prefix);
-	}
-
-	if (doc == NULL) {
-                SEXP_t *msg;
-                msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "Can't parse '%s'.", whole_path);
-                probe_cobj_add_msg(probe_ctx_getresult(pfd->ctx), msg);
-                SEXP_free(msg);
-                probe_cobj_set_flag(probe_ctx_getresult(pfd->ctx), SYSCHAR_FLAG_ERROR);
-
-		ret = -1;
-		goto cleanup;
-	}
-
-	/* Remove the namespace from the examined document. The XPath expressions
-	 * will be evaluated as if the namespace is ignored. Even though the
-	 * xmlfilecontent should use standardized XPath, existing content expects
-	 * this behavior.
-	 */
-	doc_no_ns = strip_ns(doc);
-	if (doc_no_ns == NULL) {
-		SEXP_t *msg;
-		msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR,
-			"Can't remove namespaces from '%s'.", whole_path);
-		probe_cobj_add_msg(probe_ctx_getresult(pfd->ctx), msg);
-		SEXP_free(msg);
-		probe_cobj_set_flag(probe_ctx_getresult(pfd->ctx), SYSCHAR_FLAG_ERROR);
-		ret = -1;
-		goto cleanup;
-	}
-
-	/* evaluate xpath */
-	xpath_ctx = xmlXPathNewContext(doc_no_ns);
-	if (xpath_ctx == NULL) {
-                SEXP_t *msg;
-                msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "xmlXPathNewContext() error.");
-                probe_cobj_add_msg(probe_ctx_getresult(pfd->ctx), msg);
-                SEXP_free(msg);
-                probe_cobj_set_flag(probe_ctx_getresult(pfd->ctx), SYSCHAR_FLAG_ERROR);
-
-		ret = -2;
-		goto cleanup;
-	}
-
-	xpath_obj = xmlXPathEvalExpression(BAD_CAST pfd->xpath, xpath_ctx);
-	if (xpath_obj == NULL) {
-                SEXP_t *msg;
-                msg = probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "xmlXPathEvalExpression() error");
-                probe_cobj_add_msg(probe_ctx_getresult(pfd->ctx), msg);
-                SEXP_free(msg);
-                probe_cobj_set_flag(probe_ctx_getresult(pfd->ctx), SYSCHAR_FLAG_ERROR);
-
-		ret = -3;
-		goto cleanup;
-	}
-
-	/* Avoid 2 slashes */
-	if (path_len >= 1 && path[path_len - 1] == FILE_SEPARATOR) {
-		snprintf(filepath, PATH_MAX, "%s%s", path, filename);
-	} else {
-		snprintf(filepath, PATH_MAX, "%s%c%s", path, FILE_SEPARATOR, filename);
-	}
-
-        item = probe_item_create(OVAL_INDEPENDENT_XML_FILE_CONTENT, NULL,
-                                 "filepath", OVAL_DATATYPE_STRING, filepath,
-                                 "path",     OVAL_DATATYPE_STRING, path,
-                                 "filename", OVAL_DATATYPE_STRING, filename,
-                                 "xpath",    OVAL_DATATYPE_STRING, pfd->xpath,
-                                 NULL);
-
+static int add_xpath_values(SEXP_t *item, xmlXPathObject *xpath_obj)
+{
 	dD("xpath obj type: %d.", xpath_obj->type);
-	switch(xpath_obj->type) {
+	switch (xpath_obj->type) {
 	case XPATH_BOOLEAN:
 	{
 		SEXP_t *val;
@@ -287,37 +220,25 @@ static int process_file(const char *prefix, const char *path, const char *filena
 	}
 	case XPATH_NODESET:
 	{
-		int node_cnt, i;
-		xmlNodeSet *nodes;
-		xmlNode *cur_node, **node_tab;
+		xmlNodeSet *nodes = xpath_obj->nodesetval;
+		if (nodes == NULL)
+			return -4;
 
-		nodes = xpath_obj->nodesetval;
-		if (nodes == NULL) {
-			ret = -4;
-			goto cleanup;
-		}
-
-		node_cnt = nodes->nodeNr;
+		int node_cnt = nodes->nodeNr;
 		dD("node_cnt: %d.", node_cnt);
-		if (node_cnt <= 0) {
-			ret = -5;
-			goto cleanup;
-		} else {
-			node_tab = nodes->nodeTab;
-			for (i = 0; i < node_cnt; ++i) {
-				cur_node = node_tab[i];
-				dD("node[%d] line: %ld, name: '%s', type: %d.",
-				   i, XML_GET_LINE(cur_node), cur_node->name, cur_node->type);
-				if (cur_node->type == XML_ATTRIBUTE_NODE
-				    || cur_node->type == XML_TEXT_NODE) {
-					xmlChar *value;
+		if (node_cnt <= 0)
+			return -5;
 
-					value = xmlNodeGetContent(cur_node);
-					probe_item_ent_add(item, "value_of", NULL,
-							   r0 = SEXP_string_newf ("%s", (char *) value));
-					xmlFree(value);
-					SEXP_free (r0);
-				}
+		for (int i = 0; i < node_cnt; ++i) {
+			xmlNode *cur_node = nodes->nodeTab[i];
+			dD("node[%d] line: %ld, name: '%s', type: %d.",
+			   i, XML_GET_LINE(cur_node), cur_node->name, cur_node->type);
+			if (cur_node->type == XML_ATTRIBUTE_NODE || cur_node->type == XML_TEXT_NODE) {
+				xmlChar *value = xmlNodeGetContent(cur_node);
+				SEXP_t *val = SEXP_string_newf("%s", (char *) value);
+				probe_item_ent_add(item, "value_of", NULL, val);
+				xmlFree(value);
+				SEXP_free(val);
 			}
 		}
 		break;
@@ -326,12 +247,92 @@ static int process_file(const char *prefix, const char *path, const char *filena
 		probe_item_setstatus(item, SYSCHAR_STATUS_DOES_NOT_EXIST);
 		break;
 	}
+	return 0;
+}
 
-        probe_item_collect(pfd->ctx, item);
-        item = NULL;
- cleanup:
-	if (item != NULL)
+static void report_xml_error(probe_ctx *ctx, SEXP_t *msg)
+{
+	SEXP_t *result = probe_ctx_getresult(ctx);
+	probe_cobj_add_msg(result, msg);
+	SEXP_free(msg);
+	probe_cobj_set_flag(result, SYSCHAR_FLAG_ERROR);
+}
+
+static int process_file(const OVAL_FTS *ofts, const char *prefix, const char *path, const char *filename, struct pfdata *pfd, struct oscap_list *blocked_paths)
+{
+	if (filename == NULL)
+		return 0;
+
+	int ret = 0;
+	xmlDoc *doc = NULL;
+	xmlDoc *doc_no_ns = NULL;
+	xmlXPathContext *xpath_ctx = NULL;
+	xmlXPathObject *xpath_obj = NULL;
+
+	size_t path_len = strlen(path);
+	size_t filename_len = strlen(filename);
+	char *whole_path = malloc(path_len + filename_len + 2);
+	memcpy(whole_path, path, path_len);
+	if (path_len == 0 || whole_path[path_len - 1] != FILE_SEPARATOR)
+		whole_path[path_len++] = FILE_SEPARATOR;
+	memcpy(whole_path + path_len, filename, filename_len + 1);
+
+	if (probe_path_is_blocked(whole_path, blocked_paths))
+		goto cleanup;
+
+	bool blocked;
+	doc = parse_xml_file(ofts, prefix, whole_path, blocked_paths, &blocked);
+	if (blocked)
+		goto cleanup;
+	if (doc == NULL) {
+		report_xml_error(pfd->ctx, probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "Can't parse '%s'.", whole_path));
+		ret = -1;
+		goto cleanup;
+	}
+
+	/* Remove the namespace from the examined document. The XPath expressions
+	 * will be evaluated as if the namespace is ignored. Even though the
+	 * xmlfilecontent should use standardized XPath, existing content expects
+	 * this behavior.
+	 */
+	doc_no_ns = strip_ns(doc);
+	if (doc_no_ns == NULL) {
+		report_xml_error(pfd->ctx, probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR,
+			"Can't remove namespaces from '%s'.", whole_path));
+		ret = -1;
+		goto cleanup;
+	}
+
+	xpath_ctx = xmlXPathNewContext(doc_no_ns);
+	if (xpath_ctx == NULL) {
+		report_xml_error(pfd->ctx, probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "xmlXPathNewContext() error."));
+		ret = -2;
+		goto cleanup;
+	}
+
+	xpath_obj = xmlXPathEvalExpression(BAD_CAST pfd->xpath, xpath_ctx);
+	if (xpath_obj == NULL) {
+		report_xml_error(pfd->ctx, probe_msg_creatf(OVAL_MESSAGE_LEVEL_ERROR, "xmlXPathEvalExpression() error"));
+		ret = -3;
+		goto cleanup;
+	}
+
+	char filepath[PATH_MAX + 1];
+	snprintf(filepath, PATH_MAX, "%s", whole_path);
+	SEXP_t *item = probe_item_create(OVAL_INDEPENDENT_XML_FILE_CONTENT, NULL,
+		"filepath", OVAL_DATATYPE_STRING, filepath,
+		"path",     OVAL_DATATYPE_STRING, path,
+		"filename", OVAL_DATATYPE_STRING, filename,
+		"xpath",    OVAL_DATATYPE_STRING, pfd->xpath,
+		NULL);
+
+	ret = add_xpath_values(item, xpath_obj);
+	if (ret == 0)
+		probe_item_collect(pfd->ctx, item);
+	else
 		SEXP_free(item);
+
+cleanup:
 	if (xpath_obj != NULL)
 		xmlXPathFreeObject(xpath_obj);
 	if (xpath_ctx != NULL)
@@ -340,8 +341,7 @@ static int process_file(const char *prefix, const char *path, const char *filena
 		xmlFreeDoc(doc);
 	if (doc_no_ns != NULL)
 		xmlFreeDoc(doc_no_ns);
-	if (whole_path != NULL)
-		free(whole_path);
+	free(whole_path);
 
 	return ret;
 }
@@ -396,7 +396,7 @@ int xmlfilecontent_probe_main(probe_ctx *ctx, void *arg)
 
 	if ((ofts = oval_fts_open_prefixed(prefix, path_ent, filename_ent, filepath_ent, behaviors_ent, probe_ctx_getresult(ctx))) != NULL) {
 		while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-			process_file(prefix, ofts_ent->path, ofts_ent->file, &pfd, ctx->blocked_paths);
+			process_file(ofts, prefix, ofts_ent->path, ofts_ent->file, &pfd, ctx->blocked_paths);
 			oval_ftsent_free(ofts_ent);
 		}
 

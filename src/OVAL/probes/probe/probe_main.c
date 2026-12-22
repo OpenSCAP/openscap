@@ -178,6 +178,8 @@ void *probe_common_main(void *arg)
 	probe.subtype = subtype;
 	probe.real_root_fd = -1;
 	probe.real_cwd_fd = -1;
+	probe.offline_root_fd = probe_argument->offline_root_fd;
+	probe.offline_root_error = probe_argument->offline_root_error;
 
 #if defined(HAVE_PTHREAD_SETNAME_NP)
 # if defined(OS_APPLE)

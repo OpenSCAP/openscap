@@ -10,6 +10,7 @@
 
 #include "debug_priv.h"
 #include "dpkginfo-helper.h"
+#include "common/offline-root.h"
 
 #define DPKG_STATUS_BUFFER_SIZE 4096
 
@@ -68,19 +69,14 @@ err:
 struct dpkginfo_reply_t* dpkginfo_get_by_name(const char *name, int *err)
 {
 	FILE *f;
-	char buf[DPKG_STATUS_BUFFER_SIZE], path[PATH_MAX], *root, *key, *value, *p;
+	char buf[DPKG_STATUS_BUFFER_SIZE], *key, *value, *p;
+	const char *path = "/var/lib/dpkg/status";
 	struct dpkginfo_reply_t *reply;
 
 	*err = 0;
 	reply = NULL;
 
-	root = getenv("OSCAP_PROBE_ROOT");
-	if (root != NULL)
-		snprintf(path, PATH_MAX, "%s/var/lib/dpkg/status", root);
-	else
-		snprintf(path, PATH_MAX, "/var/lib/dpkg/status");
-
-	f = fopen(path, "r");
+	f = offline_root_fopen(getenv("OSCAP_PROBE_ROOT"), path);
 	if (f == NULL) {
 		dW("%s not found.", path);
 		*err = -1;

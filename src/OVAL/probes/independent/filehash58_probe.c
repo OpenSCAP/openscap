@@ -122,7 +122,7 @@ static int mem2hex (uint8_t *mem, size_t mlen, char *str, size_t slen)
 	return (0);
 }
 
-static int filehash58_cb(const char *prefix, const char *p, const char *f, const char *h, probe_ctx *ctx)
+static int filehash58_cb(const OVAL_FTS *ofts, const char *p, const char *f, const char *h, probe_ctx *ctx)
 {
 	SEXP_t *itm;
 
@@ -164,13 +164,7 @@ static int filehash58_cb(const char *prefix, const char *p, const char *f, const
 	 * target is a FIFO (named pipe) with no writer, or another special file
 	 * whose open can block. For regular files O_NONBLOCK has no effect.
 	 */
-	if (prefix == NULL) {
-		fd = open(pbuf, O_RDONLY | O_NONBLOCK);
-	} else {
-		char *path_with_prefix = oscap_path_join(prefix, pbuf);
-		fd = open(path_with_prefix, O_RDONLY | O_NONBLOCK);
-		free(path_with_prefix);
-	}
+	fd = oval_fts_open_file(ofts, pbuf, O_RDONLY | O_NONBLOCK);
 
 	if (fd < 0) {
 		char errbuf[__ERRBUF_SIZE] = {0};
@@ -376,7 +370,7 @@ int filehash58_probe_main(probe_ctx *ctx, void *arg)
 				const char *oval_filehash58_hash_type = OVAL_FILEHASH58_HASH_TYPES[i];
 				SEXP_t *oval_filehash58_hash_type_sexp = SEXP_string_new(oval_filehash58_hash_type, strlen(oval_filehash58_hash_type));
 				if (probe_entobj_cmp(hash_type, oval_filehash58_hash_type_sexp) == OVAL_RESULT_TRUE) {
-					filehash58_cb(prefix, ofts_ent->path, ofts_ent->file, oval_filehash58_hash_type, ctx);
+					filehash58_cb(ofts, ofts_ent->path, ofts_ent->file, oval_filehash58_hash_type, ctx);
 				}
 
 				SEXP_free(oval_filehash58_hash_type_sexp);

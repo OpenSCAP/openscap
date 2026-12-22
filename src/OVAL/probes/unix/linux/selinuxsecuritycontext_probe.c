@@ -51,10 +51,12 @@
 #include <selinux/context.h>
 
 #include "oval_fts.h"
+#include "common/offline-root.h"
 #include "util.h"
 #include "common/debug_priv.h"
 #include "probe/probe.h"
 #include "selinuxsecuritycontext_probe.h"
+#include "../offline-process-context.h"
 
 #define FILE_SEPARATOR '/'
 
@@ -165,22 +167,22 @@ static SEXP_t *create_file_probe_item_with_range(
 }
 
 static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
-	char path[PATH_MAX];
 	SEXP_t *pid_sexp, *item;
-	char *pid_context;
 	context_t context;
 	int pid_number;
 	DIR *proc;
 	struct dirent *dir_entry;
 	const char *user, *role, *type, *range;
 
-	const char *prefix = getenv("OSCAP_PROBE_ROOT");
-	snprintf (path, PATH_MAX, "%s/proc", prefix ? prefix : "");
-	if ((proc = opendir(path)) == NULL) {
-		dE("Can't open '%s' dir: %s", path, strerror(errno));
+	const bool offline = ctx->offline_mode == PROBE_OFFLINE_OWN;
+	const char *prefix = offline ? getenv("OSCAP_PROBE_ROOT") : NULL;
+	proc = offline_root_opendir(prefix, "/proc");
+	if (proc == NULL) {
+		int error = errno;
+		dE("Can't open /proc directory: %s", strerror(error));
 
 		probe_cobj_set_flag(probe_ctx_getresult(ctx), SYSCHAR_FLAG_ERROR);
-		return errno;
+		return error;
 	}
 
 	while ((dir_entry = readdir(proc))) {
@@ -191,14 +193,30 @@ static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 		pid_sexp = SEXP_number_newi_32(pid_number);
 		if (probe_entobj_cmp(pid_ent, pid_sexp) == OVAL_RESULT_TRUE) {
 
-			if (getpidcon(pid_number, &pid_context) == -1) {
-				/* error getting pid selinux context */
-				dW("Can't get selinux context for process %d", pid_number);
+			if (offline) {
+				context = offline_process_context(prefix, pid_number);
+			} else {
+				char *pid_context;
+				if (getpidcon(pid_number, &pid_context) == -1) {
+					dW("Can't get selinux context for process %d", pid_number);
+					SEXP_free(pid_sexp);
+					continue;
+				}
+				context = context_new(pid_context);
+				freecon(pid_context);
+			}
+
+			if (context == NULL) {
+				if (offline) {
+					item = probe_item_create(OVAL_LINUX_SELINUXSECURITYCONTEXT, NULL,
+						"pid", OVAL_DATATYPE_INTEGER, (int64_t)pid_number,
+						NULL);
+					probe_item_setstatus(item, SYSCHAR_STATUS_NOT_COLLECTED);
+					probe_item_collect(ctx, item);
+				}
 				SEXP_free(pid_sexp);
 				continue;
 			}
-
-			context = context_new(pid_context);
 
 			user = context_user_get(context);
 			role = context_role_get(context);
@@ -219,7 +237,6 @@ static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 			probe_item_collect(ctx, item);
 
 			context_free(context);
-			freecon(pid_context);
 		}
 		SEXP_free(pid_sexp);
 	}
@@ -229,7 +246,7 @@ static int selinuxsecuritycontext_process_cb (SEXP_t *pid_ent, probe_ctx *ctx) {
 }
 
 
-static int selinuxsecuritycontext_file_cb(const char *prefix, const char *p, const char *f, probe_ctx *ctx)
+static int selinuxsecuritycontext_file_cb(const OVAL_FTS *ofts, const char *p, const char *f, probe_ctx *ctx)
 {
 	SEXP_t *item;
 
@@ -268,14 +285,21 @@ static int selinuxsecuritycontext_file_cb(const char *prefix, const char *p, con
 
 	pbuf[plen+flen] = '\0';
 
-	char *path_with_prefix = oscap_path_join(prefix, pbuf);
-	if (access(path_with_prefix, F_OK) == -1 ) {
-		dD("File does not exists anymore (could happen to /dev/fd/X)");
-		free(path_with_prefix);
-		return 0;
+	if (ofts->root_fd >= 0) {
+		int fd = oval_fts_open_file(ofts, pbuf, O_PATH);
+		if (fd < 0)
+			return 0;
+		char fd_path[64];
+		snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
+		file_context_size = getfilecon(fd_path, &file_context);
+		close(fd);
+	} else {
+		if (access(pbuf, F_OK) == -1) {
+			dD("File does not exists anymore (could happen to /dev/fd/X)");
+			return 0;
+		}
+		file_context_size = getfilecon(pbuf, &file_context);
 	}
-	file_context_size = getfilecon(path_with_prefix, &file_context);
-	free(path_with_prefix);
 	if (file_context_size == -1) {
 		dD("Can't get context for %s: %s", pbuf, strerror(errno));
 
@@ -356,7 +380,7 @@ int selinuxsecuritycontext_probe_main(probe_ctx *ctx, void *arg)
 		const char *prefix = getenv("OSCAP_PROBE_ROOT");
 		if ((ofts = oval_fts_open_prefixed(prefix, path, filename, filepath, behaviors, probe_ctx_getresult(ctx))) != NULL) {
 			while ((ofts_ent = oval_fts_read(ofts)) != NULL) {
-				selinuxsecuritycontext_file_cb(prefix, ofts_ent->path, ofts_ent->file, ctx);
+				selinuxsecuritycontext_file_cb(ofts, ofts_ent->path, ofts_ent->file, ctx);
 				oval_ftsent_free(ofts_ent);
 			}
 

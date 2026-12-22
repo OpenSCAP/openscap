@@ -47,6 +47,7 @@
 #include "oval_sexp.h"
 #include "probe-table.h"
 #include "_oval_probe_handler.h"
+#include "common/offline-root.h"
 
 #define __ERRBUF_SIZE 128
 
@@ -83,12 +84,51 @@ void oval_pext_free(oval_pext_t *pext)
 /*
  * oval_pdtbl_
  */
+#ifndef OS_WINDOWS
+static int offline_root_path_error(const char *path)
+{
+	if (path[0] != '/')
+		return EINVAL;
+
+	char *resolved = realpath(path, NULL);
+	if (resolved == NULL)
+		return errno;
+	bool canonical = strcmp(path, resolved) == 0;
+	free(resolved);
+	if (!canonical)
+		return EINVAL;
+
+	struct stat st;
+	if (stat(path, &st) < 0)
+		return errno;
+	return S_ISDIR(st.st_mode) ? 0 : ENOTDIR;
+}
+#endif
+
 static oval_pdtbl_t *oval_pdtbl_new(void)
 {
 	oval_pdtbl_t *p_tbl = malloc(sizeof(oval_pdtbl_t));
 	p_tbl->memb = NULL;
 	p_tbl->count = 0;
 	p_tbl->ctx = SEAP_CTX_new();
+#ifndef OS_WINDOWS
+	const char *prefix = getenv("OSCAP_PROBE_ROOT");
+	if (prefix != NULL) {
+		p_tbl->ctx->offline_root_error = offline_root_path_error(prefix);
+		if (p_tbl->ctx->offline_root_error != 0)
+			return p_tbl;
+
+#ifdef __linux__
+		p_tbl->ctx->offline_root_fd = open(prefix, O_PATH | O_DIRECTORY | O_CLOEXEC);
+		int fd = p_tbl->ctx->offline_root_fd;
+		int check = fd < 0 ? -1 : offline_root_openat(fd, ".", O_PATH | O_DIRECTORY);
+		if (check < 0)
+			p_tbl->ctx->offline_root_error = errno;
+		else
+			close(check);
+#endif
+	}
+#endif
 
 	return (p_tbl);
 }
@@ -104,6 +144,10 @@ static void oval_pdtbl_free(oval_pdtbl_t *tbl)
         }
 
         free(tbl->memb);
+#ifdef __linux__
+	if (tbl->ctx->offline_root_fd >= 0)
+		close(tbl->ctx->offline_root_fd);
+#endif
         SEAP_CTX_free(tbl->ctx);
         free(tbl);
 
@@ -429,6 +473,15 @@ static int oval_probe_comm(SEAP_CTX_t *ctx, oval_pd_t *pd, const SEXP_t *s_iobj,
 	SEXP_t *s_oobj;
 
 	if (pd == NULL || s_iobj == NULL) {
+		return -1;
+	}
+
+	if (ctx->offline_root_error != 0) {
+		const char *root = getenv("OSCAP_PROBE_ROOT");
+		oscap_seterr(OSCAP_EFAMILY_OVAL,
+			"Cannot use OSCAP_PROBE_ROOT '%s' as the offline scan root "
+			"(expected a canonical absolute directory path): %s",
+			root != NULL ? root : "", strerror(ctx->offline_root_error));
 		return -1;
 	}
 
