@@ -17,7 +17,7 @@ function test_offline_mode_system_info_offline (
 	work_dir="$(mktemp -d)" || return 1
 	trap 'rm -rf "$work_dir"' EXIT
 
-	local root="$work_dir/root"
+	local root="$(cd "$work_dir" && pwd -P)/root"
 	result="$work_dir/results.xml"
 	mkdir -p "$root/etc" "$root/usr/lib"
 	printf '%s\n' 'NAME="Test Linux"' 'VERSION="1.0"' > "$root/usr/lib/os-release"
@@ -52,4 +52,28 @@ function test_offline_mode_system_info_offline (
 	assert_exists 0 '/oval_results/results/system/oval_system_characteristics/system_info/interfaces/interface'
 )
 
+function test_invalid_offline_root (
+	local work_dir
+	work_dir="$(mktemp -d)" || return 1
+	trap 'rm -rf "$work_dir"' EXIT
+	cd "$work_dir"
+
+	local base root
+	base="$(pwd -P)"
+	mkdir root
+	ln -s root link
+	touch file
+
+	for root in "" root "$base/link" "$base/root/." "$base/root/" "$base/missing" "$base/file"; do
+		if OSCAP_PROBE_ROOT="$root" $OSCAP oval eval --results "$base/results.xml" \
+			"$srcdir/test_probes_system_info.oval.xml" > "$base/output" 2>&1; then
+			echo "Unexpected success with OSCAP_PROBE_ROOT='$root'"
+			return 1
+		fi
+		grep -F "Cannot use OSCAP_PROBE_ROOT '$root'" "$base/output"
+		[ ! -e "$base/results.xml" ]
+	done
+)
+
 test_run "test_offline_mode_system_info_offline" test_offline_mode_system_info_offline
+test_run "reject invalid OSCAP_PROBE_ROOT paths" test_invalid_offline_root
