@@ -43,6 +43,13 @@ int crapi_init (void *unused)
         if (!gcry_check_version(GCRYPT_VERSION))
                 return(-1);
 
+	/*
+	 * In FIPS mode, GCRYCTL_INITIALIZATION_FINISHED may run self-tests in
+	 * secure memory, and libgcrypt aborts when it cannot lock that memory.
+	 * crapi itself hashes in ordinary memory.
+	 */
+	if (gcry_fips_mode_active())
+		gcry_control(GCRYCTL_DISABLE_LOCKED_SECMEM, 0);
         gcry_control(GCRYCTL_INITIALIZATION_FINISHED, 0);
 
         return(0);
