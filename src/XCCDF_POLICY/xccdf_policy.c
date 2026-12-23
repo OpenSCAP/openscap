@@ -475,15 +475,17 @@ static struct oscap_list * xccdf_policy_check_get_value_bindings(struct xccdf_po
 
             /* Apply related refine value from policy profile */
             const char * selector = NULL;
+            xccdf_operator_t oper = xccdf_value_get_oper(value);
             r_value = xccdf_policy_get_refine_value(policy, xccdf_value_get_id(value));
             if (r_value != NULL) {
                 selector = xccdf_refine_value_get_selector(r_value);
                 /* This refine value changes the value content */
-                if ((int)xccdf_refine_value_get_oper(r_value) > 0) {
-                    binding->operator = xccdf_refine_value_get_oper(r_value);
-                } else binding->operator = xccdf_value_get_oper(value);
-
-            } else binding->operator = xccdf_value_get_oper(value);
+                if ((int)xccdf_refine_value_get_oper(r_value) > 0)
+                    oper = xccdf_refine_value_get_oper(r_value);
+            }
+            /* An unset operator keeps the equals of xccdf_value_binding_new */
+            if (oper != 0)
+                binding->operator = oper;
 
             const struct xccdf_value_instance * val = xccdf_value_get_instance_by_selector(value, selector);
             if (val == NULL) {
