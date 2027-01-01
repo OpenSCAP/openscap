@@ -139,9 +139,11 @@ static int _compare_file_with_current_file(oval_operation_t file_op, const char 
 	char *current_file_realpath = oscap_realpath(current_file, NULL);
 
 	if (file_op == OVAL_OPERATION_EQUALS) {
+		/* The real path is NULL if the file does not exist. Such a file
+		 * can match only by its name. */
 		if (strcmp(current_file, file) != 0 &&
-				current_file_realpath && file_realpath &&
-				strcmp(current_file_realpath, file_realpath) != 0) {
+				(!current_file_realpath || !file_realpath ||
+				strcmp(current_file_realpath, file_realpath) != 0)) {
 			ret = 1;
 			goto cleanup;
 		}
